@@ -34,6 +34,7 @@ class Shift(models.Model):
                 and str(self.config_id.id) == os.environ.get('POS_SYNC_CONFIG')):
             control = bool(self.config_id.cash_control)
             data = dict(v=1, event=self.pilot_shift, shift=self.pilot_shift,
+                        opened_at=fields.Datetime.to_string(self.start_at),
                         currency=self.currency_id.name, cash_control=control,
                         cash=self.cash_register_balance_start if control else 0,
                         notes=notes or '')
@@ -63,7 +64,7 @@ class Shift(models.Model):
         before = session.statement_line_ids
         result = native(_type, amount, reason, extras)
         session.invalidate_recordset()
-        capture_cash(session, session.statement_line_ids - before, _type, amount, reason)
+        capture_cash(session, session.statement_line_ids - before, _type, amount, reason, extras['translatedType'])
         return result
 
     def _validate_session(self, balancing_account=False, amount_to_balance=0, bank_payment_method_diffs=None):
@@ -135,31 +136,56 @@ class Queue(models.Model):
             return len(catalog['products'])
         sent = 0
         start = time.monotonic()
-        rows = self.sudo().search([('state','=','pending'),
-                                  ('origin','=',os.environ['POS_SYNC_CONFIG'])], limit=10)
+        origin = os.environ['POS_SYNC_CONFIG']
+        # Serialize manual, cron and shell uploaders for this till until commit.
+        self.env.cr.execute('SELECT pg_try_advisory_xact_lock(%s, %s)', [0x5053594E, int(origin)])
+        if not self.env.cr.fetchone()[0]:
+            return 0
+        rows = self.sudo().search([('state', 'in', ('pending', 'review')),
+                                   ('origin', '=', origin)], order='id asc', limit=10)
         info = None
         for row in rows:
             if time.monotonic() - start > 30:
                 break
+            if row.state == 'review':
+                # Older versions stored remote rejections alongside local safety holds.
+                # Only retry previously uploadable sales, never bypass local checks.
+                if (row.kind != 'sale' or row.message == 'Unsupported sale'
+                        or not row.order_id or row.remote_order_id
+                        or row.sale != row.order_id.uuid or str(row.order_id.config_id.id) != origin
+                        or row.order_id.state not in ('paid', 'done')
+                        or row.order_id._sync_unsupported()):
+                    _logger.warning('POS sync blocked by local review row %s: %s', row.id, row.message)
+                    break
+                row.state = 'pending'
             try:
                 payload = json.loads(row.payload)
-                if (row.kind != 'sale' or payload['v'] == 3) and info is None:
+                if not isinstance(payload, dict) or payload.get('event') != row.event:
+                    raise UserError('Invalid local event identity')
+                if row.kind == 'sale' and payload.get('order') != row.sale:
+                    raise UserError('Invalid local sale identity')
+                if (row.kind != 'sale' or payload['v'] >= 3) and info is None:
                     info = send('GET','bootstrap')
                     if not isinstance(info, dict) or info.get('protocol') != 3:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.4.0.0')
+                if row.kind == 'cash' and payload['v'] == 3 and info.get('cash_label') is not True:
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.12.0.0')
+                if ((row.kind == 'sale' and payload['v'] == 4 or row.kind == 'cash' and payload['v'] in (2, 3))
+                        and info.get('transaction_times') is not True):
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.11.0.0')
                 if row.kind == 'cash':
                     if info.get('cash_move') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.8.0.0')
-                    if not upload_cash(row, payload, send):
-                        break
+                    upload_cash(row, payload, send)
                     continue
                 if row.kind == 'session_close':
                     if info.get('session_close') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.7.0.0')
-                    if not upload_close(row, payload, send):
-                        break
+                    upload_close(row, payload, send)
                     continue
                 if row.kind == 'session_open':
+                    if 'opened_at' in payload and info.get('session_times') is not True:
+                        raise UserError('Waiting for central POS Sync upgrade to 18.0.9.0.0')
                     if info.get('session_open') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.6.0.0')
                     result = send('POST', 'open', json=payload)
@@ -170,8 +196,7 @@ class Queue(models.Model):
                         row.write(dict(state='sent', remote_session_id=remote, message=False))
                         continue
                     if result.get('status') in ('review', 'conflict'):
-                        row.write(dict(state='review', message=result.get('reason') or 'Opening conflict'))
-                        break
+                        raise UserError(result.get('reason') or 'Opening conflict')
                     raise UserError('Waiting for the previous central register to close')
                 opening = self.sudo().search([('event', '=', payload['shift']),
                                               ('kind', '=', 'session_open')], limit=1)
@@ -187,10 +212,10 @@ class Queue(models.Model):
                     row.write(dict(state='sent', remote_order_id=result['order_id'], message=False))
                     sent += 1
                 elif status in ('conflict','review'):
-                    row.write(dict(state='review', message=result.get('reason') or status))
+                    raise UserError(result.get('reason') or status)
                 else:
                     raise UserError('Central session unavailable or receipt incomplete')
-            except (requests.RequestException, ValueError, UserError) as exc:
+            except (requests.RequestException, ValueError, KeyError, UserError) as exc:
                 row.message = str(exc) if isinstance(exc, UserError) else 'Transport or response error'
                 _logger.warning('POS sync pending for queue row %s: %s', row.id, row.message)
                 break
@@ -224,6 +249,9 @@ class Queue(models.Model):
             session = sessions.create(dict(config_id=config.id, user_id=self.env.uid,
                                            sync_source_shift=obj['shift']))
             session.set_opening_control(obj['cash'], obj['notes'])
+            if 'opened_at' in obj:
+                # Native opening sets start_at to now. Keep Odoo's lock-date checks.
+                session.start_at = obj['opened_at']
             if (session.state != 'opened' or
                     config.currency_id.compare_amounts(session.cash_register_balance_start, obj['cash'])):
                 raise UserError('Central register did not open with expected balance')
@@ -274,6 +302,12 @@ class Order(models.Model):
             o._queue_sale()
         return result
 
+    def _sync_unsupported(self):
+        self.ensure_one()
+        return bool(self.to_invoice or self.fiscal_position_id or self.partner_id
+                    or self.lines.pack_lot_ids or self.lines.combo_parent_id
+                    or self.lines.custom_attribute_value_ids)
+
     def _queue_sale(self, previous=None):
         self.ensure_one()
         o = self.with_context(lang='en_US')
@@ -283,7 +317,20 @@ class Order(models.Model):
                          or previous.order_id.id != o.id or previous.sale != o.uuid
                          or previous.remote_order_id or previous.origin != str(config)):
             raise UserError('Only a locally rejected sale can be rebuilt')
-        obj = dict(v=3,event=previous.event if previous else str(uuid.uuid4()),order=o.uuid,shift=o.session_id.pilot_shift,
+        done = o.sudo().picking_ids.filtered(lambda p: p.state == 'done')
+        stamp = fields.Datetime.to_string
+        # Product IDs are database-local. Refer to a matching outgoing sale line.
+        indexes = {}
+        for index, line in enumerate(o.lines):
+            indexes.setdefault(line.product_id.id, index)
+        stock_times = []
+        for pick in done.sorted('id'):
+            moves = [dict(product_line=indexes.get(m.product_id.id, -1), move=stamp(m.date),
+                          lines=[stamp(l.date) for l in m.move_line_ids.sorted('id')])
+                     for m in pick.move_ids.sorted('id') if m.state == 'done']
+            stock_times.append(dict(transfer=stamp(pick.date_done), moves=moves))
+        obj = dict(v=4,event=previous.event if previous else str(uuid.uuid4()),order=o.uuid,shift=o.session_id.pilot_shift,
+                   stock_times=stock_times, amount_return=o.amount_return,
                    sold_utc=fields.Datetime.to_string(o.date_order),currency=o.currency_id.name,
                    total=o.amount_total,rounding=0,
                    lines=[dict(key=l.product_id.default_code or '',barcode=l.product_id.barcode or '',
@@ -294,14 +341,13 @@ class Order(models.Model):
                                discount=l.discount,amount=l.price_subtotal_incl) for l in o.lines],
                    payments=[dict(key=p.payment_method_id.with_context(lang='en_US').name,
                                   kind=p.payment_method_id.type,
+                                  paid_utc=stamp(p.payment_date),
                                   amount=p.amount) for p in o.payment_ids])
         if o.pos_reference:
             obj['pos_reference'] = o.pos_reference
         try:
             validate(obj)
-            state = 'review' if (o.to_invoice or o.fiscal_position_id or o.partner_id
-                                 or o.lines.pack_lot_ids or o.lines.combo_parent_id or o.lines.custom_attribute_value_ids
-                                 or len(encode(obj)) > 262144) else 'pending'
+            state = 'review' if o._sync_unsupported() or len(encode(obj)) > 262144 else 'pending'
         except (ValueError,TypeError):
             state = 'review'
         if previous:
@@ -309,13 +355,21 @@ class Order(models.Model):
             base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options')}
                                          for line in obj['lines']])
             base.pop('pos_reference', None)
+            base.pop('stock_times')
+            base.pop('amount_return')
+            payments = obj['payments']
+            base['payments'] = [{k: v for k, v in p.items() if k != 'paid_utc'} for p in payments]
             # Odoo can return persisted split payments in a different order.
             # Compare every entry, including duplicates, then preserve checkout order.
             if (sorted(old['payments'], key=encode) != sorted(base['payments'], key=encode)
                     or old != dict(base, payments=old['payments']) or state != 'pending'
                     or o.state not in ('paid','done','invoiced')):
                 raise UserError('Order changed or still unsupported')
-            obj['payments'] = old['payments']
+            obj['payments'] = []
+            for original in old['payments']:
+                index = base['payments'].index(original)
+                base['payments'].pop(index)
+                obj['payments'].append(payments.pop(index))
             return previous.write(dict(payload=encode(obj),state=state,message=False))
         return queue.create(dict(origin=str(config),event=obj['event'],sale=o.uuid,
                           payload=encode(obj),state=state,order_id=o.id,
@@ -344,7 +398,10 @@ class Sync(http.Controller):
             validate_opening(obj)
         except (ValueError, TypeError, OverflowError):
             return request.make_json_response({'error': 'invalid opening'}, status=400)
-        result = request.env['pos.sync.stage'].sudo()._receive_opening(device, obj)
+        try:
+            result = request.env['pos.sync.stage'].sudo()._receive_opening(device, obj)
+        except UserError:
+            result = dict(status='review', reason='Odoo rejected opening. Check register and lock dates')
         return request.make_json_response(dict(event=obj['event'], **result))
 
     @http.route('/api/sync/v1/cash', type='http', auth='bearer', methods=['POST'], csrf=False)
@@ -395,6 +452,7 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'pos_reference':True,'session_open':True,'session_close':True,'cash_move':True,'products':[
+        return request.make_json_response({'protocol':3,'pos_reference':True,'session_open':True,
+                                          'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items
         ]},headers=[('Cache-Control','no-store')])

@@ -1,5 +1,6 @@
 """Reconcile a closed till shift before invoking native Odoo closing control."""
 import hashlib
+import json
 import math
 import re
 import uuid
@@ -8,8 +9,8 @@ from collections import defaultdict
 from odoo import fields
 from odoo.exceptions import UserError
 
-from .posting import InvalidSale, match_payment
-from .protocol import encode
+from .posting import InvalidSale, match_payment, restore_stock_times
+from .protocol import encode, shift_time
 from .cash import cash_signature, verified_cash
 
 
@@ -43,12 +44,12 @@ def validate_close(obj):
     for key in ('event', 'shift'):
         if not isinstance(obj[key], str) or str(uuid.UUID(obj[key])) != obj[key]:
             raise ValueError('Invalid closing identifiers')
+    shift_time(obj['closed_at'])
     if (not re.fullmatch('[A-Z]{3}', obj['currency'])
             or not re.fullmatch('[0-9a-f]{64}', obj['signature'])
             or type(obj['orders']) is not int or obj['orders'] < 0
             or not isinstance(obj['notes'], str) or '\x00' in obj['notes']
-            or not isinstance(obj['payments'], list) or len(obj['payments']) > 256
-            or not isinstance(obj['closed_at'], str) or not fields.Datetime.to_datetime(obj['closed_at'])):
+            or not isinstance(obj['payments'], list) or len(obj['payments']) > 256):
         raise ValueError('Invalid closing details')
     amounts = [obj[k] for k in ('opening', 'expected', 'counted')]
     for p in obj['payments']:
@@ -116,10 +117,9 @@ def upload_close(row, obj, send):
     if not isinstance(reply, dict) or reply.get('event') != row.event:
         raise UserError('Closing acknowledgement mismatch')
     if reply.get('status') in ('review', 'conflict'):
-        row.write(dict(state='review', message=reply.get('reason') or 'Closing conflict'))
-        return False
+        raise UserError(reply.get('reason') or 'Closing conflict')
     if (reply.get('status') not in ('closed', 'duplicate')
-            or reply.get('session_id') != opening.remote_session_id):
+            or type(reply.get('session_id')) is not int or reply['session_id'] != opening.remote_session_id):
         raise UserError('Waiting for central closing confirmation')
     row.write(dict(state='sent', remote_session_id=opening.remote_session_id, message=False))
     return True
@@ -173,6 +173,11 @@ def receive_close(queue, device, obj, payload):
         return dict(status='conflict')
     if state != 'opened':
         return dict(status='review', reason='Central register already closing or closed')
+    closed_at = shift_time(obj['closed_at'])
+    # Legacy openings only have central receipt time, possibly after the entire shift.
+    timed = 'opened_at' in json.loads(opening.payload)
+    if timed and closed_at < session.start_at:
+        return dict(status='review', reason='Closing time precedes register opening')
     try:
         with queue.env.cr.savepoint():
             _reconcile(queue, device, session, obj)
@@ -188,12 +193,20 @@ def receive_close(queue, device, obj, payload):
                 raise InvalidSale('Unexpected cash count without cash control')
             session.update_closing_control_state_session(obj['notes'])
             session.invalidate_recordset()
+            prior_pickings = session.picking_ids
             result = session.close_session_from_ui()
             if not result.get('successful') or session.state != 'closed':
                 raise InvalidSale('Odoo requires manual session review')
             if (session.move_id and session.move_id.state != 'posted') or (
                     obj['orders'] and not session.move_id):
                 raise InvalidSale('Missing posted session journal entry')
+            # Native closing uses stop_at for currency conversions. Finish posting first.
+            if timed or closed_at >= session.start_at:
+                session.stop_at = closed_at
+            # Stock-at-close mode creates a shared transfer, not one per sale.
+            session.invalidate_recordset(['picking_ids'])
+            shared = (session.picking_ids - prior_pickings).filtered(lambda p: not p.pos_order_id)
+            restore_stock_times(shared, obj['closed_at'])
             queue.create(dict(kind='session_close', event=obj['event'], origin=device['code'],
                               session_id=session.id, state='received', payload=payload))
     except InvalidSale as exc:

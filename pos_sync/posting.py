@@ -71,6 +71,33 @@ def match_payment(methods, device, payment):
     return matched
 
 
+def restore_stock_times(pickings, fallback, times=None, products=None):
+    """Only adjust operational dates on completed POS transfers."""
+    done = pickings.filtered(lambda p: p.state == 'done').sorted('id')
+    if not times:
+        moves = done.move_ids.filtered(lambda m: m.state == 'done')
+        done.write({'date_done': fallback})
+        moves.write({'date': fallback})
+        moves.move_line_ids.write({'date': fallback})
+        return
+    if len(done) != len(times):
+        raise InvalidSale('Completed transfers differ between registers')
+    for pick, source in zip(done, times):
+        pick.date_done = source['transfer']
+        remaining = list(pick.move_ids.filtered(lambda m: m.state == 'done').sorted('id'))
+        for item in source['moves']:
+            product = products[item['product_line']]
+            move = next((m for m in remaining if m.product_id == product), None)
+            if not move or len(move.move_line_ids) != len(item['lines']):
+                raise InvalidSale('Stock movement details differ between registers')
+            remaining.remove(move)
+            move.date = item['move']
+            for line, date in zip(move.move_line_ids.sorted('id'), item['lines']):
+                line.date = date
+        if remaining:
+            raise InvalidSale('Unexpected additional stock movements')
+
+
 def post_sale(env, device, sale):
     config = env['pos.config'].browse(device['config']).exists()
     if not config or config.company_id.id != device['company'] or not config.active:
@@ -98,9 +125,11 @@ def post_sale(env, device, sale):
         raise InvalidSale('Order UUID already exists outside this receipt')
 
     lines = []
+    products = []
     total = tax = 0.0
     for line in sale['lines']:
         product = match_product(env, config.company_id, device, line)
+        products.append(product)
         if line['unit'] < 0 or not 0 <= line['discount'] <= 100:
             raise InvalidSale('Invalid price or discount')
         taxes = product.taxes_id.filtered(lambda t: t.company_id == config.company_id)
@@ -126,9 +155,12 @@ def post_sale(env, device, sale):
         method = match_payment(session.payment_method_ids, device, payment)
         payments.append(Command.create(dict(
             payment_method_id=method.id, amount=payment['amount'],
-            payment_date=sale['sold_utc'], is_change=payment['amount'] < 0,
+            payment_date=payment.get('paid_utc', sale['sold_utc']), is_change=payment['amount'] < 0,
         )))
     paid = sum(p['amount'] for p in sale['payments'])
+    returned = currency.round(-sum(p['amount'] for p in sale['payments'] if p['amount'] < 0))
+    if currency.compare_amounts(returned, sale.get('amount_return', returned)):
+        raise InvalidSale('Change does not match payment lines')
     if currency.compare_amounts(total, sale['total']) or currency.compare_amounts(total, paid):
         raise InvalidSale('Totals differ')
     orders = env['pos.order']
@@ -138,9 +170,13 @@ def post_sale(env, device, sale):
         company_id=config.company_id.id, pricelist_id=config.pricelist_id.id,
         lines=lines, payment_ids=payments, state='paid', to_invoice=False,
         amount_tax=currency.round(tax), amount_total=currency.round(total),
+        # Odoo adds another negative payment for a nonzero amount_return here.
         amount_paid=paid, amount_return=0,
     ), False)
     order = orders.browse(order_id)
+    if returned:
+        order.amount_return = returned
+    restore_stock_times(order.picking_ids, sale['sold_utc'], sale.get('stock_times'), products)
     if (order.state != 'paid' or order.session_id != session or
             currency.compare_amounts(order.amount_total, total) or
             currency.compare_amounts(order.amount_paid, total)):

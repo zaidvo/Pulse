@@ -5,10 +5,31 @@ import math
 import re
 from uuid import UUID, uuid5
 
-from odoo import fields
+from odoo import fields, models
 from odoo.exceptions import UserError
 
-from .protocol import encode
+from .protocol import encode, shift_time
+
+
+class CashStatementLine(models.Model):
+    _inherit = 'account.bank.statement.line'
+
+    pos_sync_moved_at = fields.Datetime(string='Original POS Cash Time', readonly=True, copy=False)
+
+
+# An RPC caller cannot supply this Python object as an extras key.
+_SOURCE_TIME = object()
+
+
+class CashSession(models.Model):
+    _inherit = 'pos.session'
+
+    def _prepare_account_bank_statement_line_vals(self, session, sign, amount, reason, extras):
+        vals = super()._prepare_account_bank_statement_line_vals(session, sign, amount, reason, extras)
+        if _SOURCE_TIME in extras:
+            moved_at, business_date = extras[_SOURCE_TIME]
+            vals.update(pos_sync_moved_at=moved_at, date=business_date)
+        return vals
 
 
 def movement_id(shift, source_line):
@@ -17,16 +38,28 @@ def movement_id(shift, source_line):
 
 def validate_cash(obj):
     keys = {'v', 'event', 'shift', 'source_line', 'direction', 'amount', 'currency', 'reason', 'moved_at'}
-    if not isinstance(obj, dict) or set(obj) != keys or obj['v'] != 1:
+    if isinstance(obj, dict) and obj.get('v') == 3:
+        keys.add('label')
+        label = obj.get('label')
+        if not isinstance(label, str) or not label.strip() or len(label) > 128 or not label.isprintable():
+            raise ValueError('Invalid cash label')
+    if isinstance(obj, dict) and obj.get('v') in (2, 3):
+        keys.add('business_date')
+        day = obj.get('business_date')
+        if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+            raise ValueError('Invalid cash business date')
+        if abs((fields.Date.to_date(day) - shift_time(obj.get('moved_at')).date()).days) > 1:
+            raise ValueError('Cash business date differs from movement time')
+    if not isinstance(obj, dict) or set(obj) != keys or obj['v'] not in (1, 2, 3):
         raise ValueError('Invalid cash payload')
+    shift_time(obj['moved_at'])
     if (not isinstance(obj['shift'], str) or str(UUID(obj['shift'])) != obj['shift']
             or type(obj['source_line']) is not int or obj['source_line'] <= 0
             or obj['event'] != movement_id(obj['shift'], obj['source_line'])
             or obj['direction'] not in ('in', 'out')
             or type(obj['amount']) not in (int, float) or not math.isfinite(obj['amount'])
             or not 0 < obj['amount'] <= 10**10 or not re.fullmatch('[A-Z]{3}', obj['currency'])
-            or not isinstance(obj['reason'], str) or '\x00' in obj['reason']
-            or not isinstance(obj['moved_at'], str) or not fields.Datetime.to_datetime(obj['moved_at'])):
+            or not isinstance(obj['reason'], str) or '\x00' in obj['reason']):
         raise ValueError('Invalid cash movement')
     payload = encode(obj)
     if len(payload) > 262144:
@@ -41,13 +74,15 @@ def matches(session, line, obj):
             and session.currency_id.name == obj['currency']
             and session.currency_id.round(amount) == amount
             and not session.currency_id.compare_amounts(line.amount, amount)
-            and (line.payment_ref or '').endswith('-' + obj['reason']))
+            and (line.payment_ref == '-'.join([session.name, obj['label'], obj['reason']])
+                 if 'label' in obj else (line.payment_ref or '').endswith('-' + obj['reason'])))
 
 
-def capture_cash(session, line, direction, amount, reason):
+def capture_cash(session, line, direction, amount, reason, label):
     if len(line) != 1:
         raise UserError('Could not identify the cash movement')
-    obj = dict(v=1, shift=session.pilot_shift, source_line=line.id,
+    obj = dict(v=3, label=label, shift=session.pilot_shift, source_line=line.id,
+               business_date=fields.Date.to_string(line.date),
                event=movement_id(session.pilot_shift, line.id), currency=session.currency_id.name,
                amount=amount, direction=direction, reason=reason,
                moved_at=fields.Datetime.to_string(line.create_date))
@@ -70,17 +105,15 @@ def upload_cash(row, obj, send):
         raise UserError('Waiting for confirmed register opening')
     if (row.event != obj['event'] or row.cash_line_id.id != obj['source_line']
             or not matches(row.session_id, row.cash_line_id, obj)):
-        row.write(dict(state='review', message='Local cash movement changed'))
-        return False
+        raise UserError('Local cash movement changed')
     reply = send('POST', 'cash', json=obj)
     if not isinstance(reply, dict) or reply.get('event') != row.event:
         raise UserError('Cash acknowledgement mismatch')
     if reply.get('status') in ('review', 'conflict'):
-        row.write(dict(state='review', message=reply.get('reason') or 'Cash movement conflict'))
-        return False
+        raise UserError(reply.get('reason') or 'Cash movement conflict')
     remote = reply.get('line_id')
     if (reply.get('status') not in ('posted', 'duplicate') or type(remote) is not int or remote <= 0
-            or reply.get('session_id') != opening.remote_session_id):
+            or type(reply.get('session_id')) is not int or reply['session_id'] != opening.remote_session_id):
         raise UserError('Waiting for cash confirmation')
     row.write(dict(state='sent', remote_session_id=opening.remote_session_id,
                    remote_cash_line_id=remote, message=False))
@@ -110,11 +143,17 @@ def receive_cash(queue, device, obj, payload):
     try:
         with queue.env.cr.savepoint():
             before = session.statement_line_ids
-            label = 'Cash In' if obj['direction'] == 'in' else 'Cash Out'
-            session.try_cash_in_out(obj['direction'], obj['amount'], obj['reason'], {'translatedType': label})
+            label = obj.get('label', 'Cash In' if obj['direction'] == 'in' else 'Cash Out')
+            moved_at = shift_time(obj['moved_at'])
+            day = (fields.Date.to_date(obj['business_date']) if 'business_date' in obj
+                   else fields.Datetime.context_timestamp(session, moved_at).date())
+            if session.company_id._get_violated_lock_dates(day, False, session.cash_journal_id):
+                raise UserError('Cash date is locked')
+            extras = {'translatedType': label, _SOURCE_TIME: (moved_at, day)}
+            session.try_cash_in_out(obj['direction'], obj['amount'], obj['reason'], extras)
             session.invalidate_recordset()
             line = session.statement_line_ids - before
-            if not matches(session, line, obj):
+            if not matches(session, line, obj) or line.date != day or line.pos_sync_moved_at != moved_at:
                 raise UserError('Cash statement mismatch')
             queue.create(dict(kind='cash', origin=device['code'], event=obj['event'], payload=payload,
                               state='received', session_id=session.id, cash_line_id=line.id))
