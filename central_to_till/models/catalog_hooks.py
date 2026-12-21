@@ -1,0 +1,280 @@
+"""sync_uuid fields, Central change-log hooks, and Till edit guards."""
+import uuid
+
+from odoo import api, fields, models
+from odoo.exceptions import UserError
+
+from .sync_change import _ensure_uuid, sync_role
+
+GUARDED_TEMPLATE_FIELDS = {
+    'name',
+    'list_price',
+    'default_code',
+    'barcode',
+    'taxes_id',
+    'pos_categ_ids',
+    'available_in_pos',
+    'sale_ok',
+    'active',
+    'type',
+    'is_storable',
+    'uom_id',
+    'uom_po_id',
+    'attribute_line_ids',
+}
+
+GUARDED_PRODUCT_FIELDS = {
+    'default_code',
+    'barcode',
+    'active',
+    'lst_price',
+}
+
+GUARDED_CATEGORY_FIELDS = {
+    'name',
+    'parent_id',
+    'sequence',
+}
+
+
+def _guard_till_edit(env, vals, guarded_fields, label):
+    if sync_role() != 'till':
+        return
+    if (env.context.get('central_to_till_applying')
+            or env.context.get('install_mode')
+            or env.context.get('module')):
+        return
+    if guarded_fields.intersection(vals.keys()):
+        raise UserError(
+            f'{label} is managed on Central and cannot be edited locally on the Till.'
+        )
+
+
+class PosCategorySync(models.Model):
+    _inherit = 'pos.category'
+
+    sync_uuid = fields.Char(
+        string='Sync UUID',
+        index=True,
+        copy=False,
+    )
+    sync_linked = fields.Boolean(default=False, copy=False, index=True)
+    _sql_constraints = [
+        ('central_pos_categ_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
+    ]
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
+        records = super().create(vals_list)
+        Change = self.env['central.sync.change']
+        for rec in records:
+            Change._log_change('pos.category', _ensure_uuid(rec), res_id=rec.id)
+        return records
+
+    def write(self, vals):
+        _guard_till_edit(self.env, vals, GUARDED_CATEGORY_FIELDS, 'POS Category')
+        res = super().write(vals)
+        Change = self.env['central.sync.change']
+        for rec in self:
+            Change._log_change('pos.category', _ensure_uuid(rec), res_id=rec.id)
+        return res
+
+    def unlink(self):
+        if sync_role() == 'till' and not self.env.context.get('central_to_till_applying'):
+            raise UserError('POS Category is managed on Central and cannot be deleted on the Till.')
+        uuids = [(rec.sync_uuid, rec.id) for rec in self if rec.sync_uuid]
+        res = super().unlink()
+        Change = self.env['central.sync.change']
+        for uid, rid in uuids:
+            Change._log_change('pos.category', uid, res_id=rid, operation='delete')
+        return res
+
+
+class ProductAttributeSync(models.Model):
+    _inherit = 'product.attribute'
+
+    sync_uuid = fields.Char(
+        string='Sync UUID',
+        index=True,
+        copy=False,
+    )
+    sync_linked = fields.Boolean(default=False, copy=False, index=True)
+    _sql_constraints = [
+        ('central_prod_attr_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
+    ]
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
+        records = super().create(vals_list)
+        Change = self.env['central.sync.change']
+        for rec in records:
+            Change._log_change('product.attribute', _ensure_uuid(rec), res_id=rec.id)
+        return records
+
+    def write(self, vals):
+        res = super().write(vals)
+        Change = self.env['central.sync.change']
+        for rec in self:
+            Change._log_change('product.attribute', _ensure_uuid(rec), res_id=rec.id)
+        return res
+
+
+class ProductAttributeValueSync(models.Model):
+    _inherit = 'product.attribute.value'
+
+    sync_uuid = fields.Char(
+        string='Sync UUID',
+        index=True,
+        copy=False,
+    )
+    sync_linked = fields.Boolean(default=False, copy=False, index=True)
+    _sql_constraints = [
+        ('central_prod_attr_val_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
+    ]
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
+        records = super().create(vals_list)
+        Change = self.env['central.sync.change']
+        for rec in records:
+            Change._log_change('product.attribute.value', _ensure_uuid(rec), res_id=rec.id)
+        return records
+
+    def write(self, vals):
+        res = super().write(vals)
+        Change = self.env['central.sync.change']
+        for rec in self:
+            Change._log_change('product.attribute.value', _ensure_uuid(rec), res_id=rec.id)
+        return res
+
+
+class ProductTemplateSync(models.Model):
+    _inherit = 'product.template'
+
+    sync_uuid = fields.Char(
+        string='Sync UUID',
+        index=True,
+        copy=False,
+    )
+    sync_linked = fields.Boolean(default=False, copy=False, index=True)
+    _sql_constraints = [
+        ('central_prod_tmpl_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
+    ]
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
+        records = super().create(vals_list)
+        Change = self.env['central.sync.change']
+        for rec in records:
+            Change._log_change(
+                'product.template',
+                _ensure_uuid(rec),
+                res_id=rec.id,
+                company_id=rec.company_id.id if rec.company_id else False,
+            )
+        return records
+
+    def write(self, vals):
+        _guard_till_edit(self.env, vals, GUARDED_TEMPLATE_FIELDS, 'Product')
+        res = super().write(vals)
+        Change = self.env['central.sync.change']
+        for rec in self:
+            Change._log_change(
+                'product.template',
+                _ensure_uuid(rec),
+                res_id=rec.id,
+                company_id=rec.company_id.id if rec.company_id else False,
+            )
+        return res
+
+    def unlink(self):
+        if sync_role() == 'till' and not self.env.context.get('central_to_till_applying'):
+            raise UserError('Product is managed on Central and cannot be deleted on the Till.')
+        items = [
+            (rec.sync_uuid, rec.id, rec.company_id.id if rec.company_id else False)
+            for rec in self
+            if rec.sync_uuid
+        ]
+        res = super().unlink()
+        Change = self.env['central.sync.change']
+        for uid, rid, cid in items:
+            Change._log_change('product.template', uid, res_id=rid, operation='delete', company_id=cid)
+        return res
+
+
+class ProductProductSync(models.Model):
+    _inherit = 'product.product'
+
+    sync_uuid = fields.Char(
+        string='Sync UUID',
+        index=True,
+        copy=False,
+    )
+    sync_linked = fields.Boolean(default=False, copy=False, index=True)
+    _sql_constraints = [
+        ('central_prod_var_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
+    ]
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
+        records = super().create(vals_list)
+        Change = self.env['central.sync.change']
+        for rec in records:
+            _ensure_uuid(rec)
+            if rec.product_tmpl_id:
+                Change._log_change(
+                    'product.template',
+                    _ensure_uuid(rec.product_tmpl_id),
+                    res_id=rec.product_tmpl_id.id,
+                    company_id=rec.company_id.id if rec.company_id else False,
+                )
+        return records
+
+    def write(self, vals):
+        _guard_till_edit(self.env, vals, GUARDED_PRODUCT_FIELDS, 'Product Variant')
+        res = super().write(vals)
+        if set(vals.keys()) - {'central_qty_available', 'sync_uuid'}:
+            Change = self.env['central.sync.change']
+            for tmpl in self.mapped('product_tmpl_id'):
+                Change._log_change(
+                    'product.template',
+                    _ensure_uuid(tmpl),
+                    res_id=tmpl.id,
+                    company_id=tmpl.company_id.id if tmpl.company_id else False,
+                )
+        return res
+
+
+class ProductTemplateAttributeValueSync(models.Model):
+    _inherit = 'product.template.attribute.value'
+
+    def write(self, vals):
+        if sync_role() == 'till' and not (
+            self.env.context.get('central_to_till_applying')
+            or self.env.context.get('install_mode')
+            or self.env.context.get('module')
+        ) and 'price_extra' in vals:
+            raise UserError(
+                'Variant price extra is managed on Central and cannot be edited locally on the Till.'
+            )
+        res = super().write(vals)
+        if 'price_extra' in vals or 'ptav_active' in vals:
+            Change = self.env['central.sync.change']
+            for tmpl in self.mapped('product_tmpl_id'):
+                Change._log_change(
+                    'product.template',
+                    _ensure_uuid(tmpl),
+                    res_id=tmpl.id,
+                    company_id=tmpl.company_id.id if tmpl.company_id else False,
+                )
+        return res
