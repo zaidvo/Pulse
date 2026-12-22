@@ -71,6 +71,59 @@ def _guard_till_edit(env, vals, guarded_fields, label):
         )
 
 
+def initialize_tags(cr):
+    # Older tills created tags by name and may have different numeric IDs.
+    cr.execute("SELECT id, name->>'en_US' FROM product_tag WHERE sync_uuid IS NULL")
+    for ident, name in cr.fetchall():
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f'central_to_till/product.tag/{name}')
+        cr.execute('UPDATE product_tag SET sync_uuid = %s WHERE id = %s', (str(key), ident))
+
+
+class ProductTagSync(models.Model):
+    _inherit = 'product.tag'
+
+    sync_uuid = fields.Char(copy=False, readonly=True, index=True)
+    _sql_constraints = [
+        ('central_tag_uuid_unique', 'unique(sync_uuid)', 'Tag UUID must be unique.'),
+    ]
+
+    def _log_tags(self, operation='upsert'):
+        for tag in self:
+            self.env['central.sync.change']._log_change(
+                'product.tag', _ensure_uuid(tag), operation=operation, res_id=tag.id)
+
+    def _tag_templates(self):
+        return self.product_template_ids | self.product_product_ids.product_tmpl_id
+
+    def _log_tag_templates(self, templates):
+        for tmpl in templates:
+            self.env['central.sync.change']._log_change(
+                'product.template', _ensure_uuid(tmpl), res_id=tmpl.id, company_id=tmpl.company_id.id)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
+        tags = super().create(vals_list)
+        tags._log_tags()
+        tags._log_tag_templates(tags._tag_templates())
+        return tags
+
+    def write(self, vals):
+        links = {'product_template_ids', 'product_product_ids'} & vals.keys()
+        before = self._tag_templates() if links else None
+        result = super().write(vals)
+        if {'name', 'color', 'sequence'} & vals.keys():
+            self._log_tags()
+        if links:
+            self._log_tag_templates(before | self._tag_templates())
+        return result
+
+    def unlink(self):
+        self._log_tags('delete')
+        return super().unlink()
+
+
 class PosCategorySync(models.Model):
     _inherit = 'pos.category'
 
@@ -79,7 +132,6 @@ class PosCategorySync(models.Model):
         index=True,
         copy=False,
     )
-    sync_linked = fields.Boolean(default=False, copy=False, index=True)
     _sql_constraints = [
         ('central_pos_categ_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
     ]
@@ -121,7 +173,6 @@ class ProductAttributeSync(models.Model):
         index=True,
         copy=False,
     )
-    sync_linked = fields.Boolean(default=False, copy=False, index=True)
     _sql_constraints = [
         ('central_prod_attr_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
     ]
@@ -152,7 +203,6 @@ class ProductAttributeValueSync(models.Model):
         index=True,
         copy=False,
     )
-    sync_linked = fields.Boolean(default=False, copy=False, index=True)
     _sql_constraints = [
         ('central_prod_attr_val_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
     ]
@@ -178,12 +228,15 @@ class ProductAttributeValueSync(models.Model):
 class ProductTemplateSync(models.Model):
     _inherit = 'product.template'
 
+    sync_linked = fields.Boolean(
+        default=lambda self: sync_role() != 'till', copy=False, readonly=True,
+        help='Protect this template and its variants from SKU or barcode reassignment.',
+    )
     sync_uuid = fields.Char(
         string='Sync UUID',
         index=True,
         copy=False,
     )
-    sync_linked = fields.Boolean(default=False, copy=False, index=True)
     _sql_constraints = [
         ('central_prod_tmpl_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
     ]
@@ -239,7 +292,6 @@ class ProductProductSync(models.Model):
         index=True,
         copy=False,
     )
-    sync_linked = fields.Boolean(default=False, copy=False, index=True)
     _sql_constraints = [
         ('central_prod_var_sync_uuid_uniq', 'unique(sync_uuid)', 'Sync UUID must be unique.'),
     ]
@@ -264,7 +316,7 @@ class ProductProductSync(models.Model):
     def write(self, vals):
         _guard_till_edit(self.env, vals, GUARDED_PRODUCT_FIELDS, 'Product Variant')
         res = super().write(vals)
-        if set(vals.keys()) - {'central_qty_available', 'sync_uuid', 'sync_linked'}:
+        if set(vals.keys()) - {'sync_uuid'}:
             Change = self.env['central.sync.change']
             for tmpl in self.mapped('product_tmpl_id'):
                 Change._log_change(
@@ -276,11 +328,35 @@ class ProductProductSync(models.Model):
         return res
 
 
+def initialize_packaging(cr):
+    # Older tills may have different numeric IDs. Bootstrap from the old
+    # per-variant key once, then keep the stored UUID through all edits.
+    cr.execute("""
+        SELECT p.id, v.sync_uuid, p.barcode, p.name,
+               count(*) OVER (PARTITION BY p.product_id, p.barcode, p.name)
+          FROM product_packaging p JOIN product_product v ON v.id = p.product_id
+         WHERE p.sync_uuid IS NULL
+    """)
+    for ident, variant, barcode, name, count in cr.fetchall():
+        key = f'barcode:{barcode}' if barcode else f'name:{name}'
+        if count > 1:
+            key = f'duplicate:{ident}:{key}'
+        value = uuid.uuid5(uuid.UUID(variant), key)
+        cr.execute('UPDATE product_packaging SET sync_uuid = %s WHERE id = %s', (str(value), ident))
+
+
 class ProductPackagingSync(models.Model):
     _inherit = 'product.packaging'
 
+    sync_uuid = fields.Char(copy=False, readonly=True, index=True)
+    _sql_constraints = [
+        ('central_pack_uuid_unique', 'unique(sync_uuid)', 'Packaging UUID must be unique.'),
+    ]
+
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            vals.setdefault('sync_uuid', str(uuid.uuid4()))
         records = super().create(vals_list)
         Change = self.env['central.sync.change']
         for tmpl in records.mapped('product_id.product_tmpl_id'):

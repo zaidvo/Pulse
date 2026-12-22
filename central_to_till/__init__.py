@@ -4,6 +4,7 @@ from . import controllers
 
 def post_init_hook(env):
     """Ensure every pre-existing synced master record has a unique sync_uuid."""
+    models.tax_sync.initialize_taxes(env.cr)
     tables = (
         'pos_category',
         'product_attribute',
@@ -22,3 +23,5 @@ def post_init_hook(env):
                     GROUP BY sync_uuid HAVING count(*) > 1
                 )
         """)
+    models.catalog_hooks.initialize_packaging(env.cr)
+    models.catalog_hooks.initialize_tags(env.cr)

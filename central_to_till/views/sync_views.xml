@@ -1,31 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <!-- Show Central & Effective stock on product.template form -->
+    <!-- Show catalog sync UUID on product.template form -->
     <record id="view_product_template_central_stock_form" model="ir.ui.view">
-        <field name="name">product.template.central.stock.form</field>
+        <field name="name">product.template.sync.uuid.form</field>
         <field name="model">product.template</field>
         <field name="inherit_id" ref="product.product_template_only_form_view"/>
         <field name="arch" type="xml">
             <xpath expr="//field[@name='barcode']" position="after">
                 <field name="sync_uuid" readonly="1" groups="base.group_no_one"/>
-                <field name="central_qty_available" readonly="1"/>
-                <field name="pending_sync_qty" readonly="1"/>
-                <field name="effective_qty_available" readonly="1"/>
             </xpath>
         </field>
     </record>
 
-    <!-- Show Central & Effective stock on product.product form -->
+    <!-- Show catalog sync UUID on product.product form -->
     <record id="view_product_product_central_stock_form" model="ir.ui.view">
-        <field name="name">product.product.central.stock.form</field>
+        <field name="name">product.product.sync.uuid.form</field>
         <field name="model">product.product</field>
         <field name="inherit_id" ref="product.product_normal_form_view"/>
         <field name="arch" type="xml">
             <xpath expr="//field[@name='barcode']" position="after">
                 <field name="sync_uuid" readonly="1" groups="base.group_no_one"/>
-                <field name="central_qty_available" readonly="1"/>
-                <field name="pending_sync_qty" readonly="1"/>
-                <field name="effective_qty_available" readonly="1"/>
             </xpath>
         </field>
     </record>
@@ -36,13 +30,6 @@
         <field name="model">central.sync.change</field>
         <field name="arch" type="xml">
             <list string="Central Sync Changes" create="0" edit="0">
-                <header>
-                    <button name="action_queue_full_stock_refresh"
-                            type="object"
-                            string="Refresh All Stock to Tills"
-                            class="btn-primary"
-                            display="always"/>
-                </header>
                 <field name="id" string="Version"/>
                 <field name="create_date"/>
                 <field name="model_name"/>
@@ -169,13 +156,6 @@
               sequence="95"
               groups="point_of_sale.group_pos_manager"/>
 
-    <record id="action_central_refresh_all_stock" model="ir.actions.server">
-        <field name="name">Refresh All Stock to Tills</field>
-        <field name="model_id" ref="model_central_sync_change"/>
-        <field name="state">code</field>
-        <field name="code">action = env['central.sync.change'].action_queue_full_stock_refresh()</field>
-    </record>
-
     <menuitem id="menu_central_sync_change"
               name="Sync Change Log"
               parent="menu_central_to_till_root"
@@ -187,12 +167,6 @@
               parent="menu_central_to_till_root"
               action="action_central_stock_alert"
               sequence="20"/>
-
-    <menuitem id="menu_central_refresh_all_stock"
-              name="Refresh All Stock to Tills"
-              parent="menu_central_to_till_root"
-              action="action_central_refresh_all_stock"
-              sequence="30"/>
 
     <menuitem id="menu_central_sync_error"
               name="Failed Sync Retries"

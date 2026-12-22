@@ -18,11 +18,12 @@ MAX_RETRIES = len(RETRY_BACKOFF_MINUTES)
 
 # Dependency order for applying changes on Till
 MODEL_ORDER = {
+    'account.tax': 5,
+    'product.tag': 6,
     'pos.category': 10,
     'product.attribute': 20,
     'product.attribute.value': 30,
     'product.template': 40,
-    'stock.quant': 50,
 }
 
 
@@ -39,6 +40,17 @@ def _ensure_uuid(record):
         })
         return val
     return record.sync_uuid
+
+
+def _checked_uuid(value):
+    if not isinstance(value, str) or not value or str(uuid.UUID(value)) != value:
+        raise UserError('Missing or invalid catalog sync UUID')
+    return value
+
+
+def _value_uuids(variant):
+    return sorted(_checked_uuid(v.product_attribute_value_id.sync_uuid)
+                  for v in variant.product_template_attribute_value_ids)
 
 
 def _variant_signature(ptavs):
@@ -94,12 +106,7 @@ class TillSyncLog(models.Model):
                 f"{op}: {data.get('name', '?')} | price={data.get('list_price')} "
                 f"| cost={data.get('standard_price')} | sku={data.get('default_code') or '-'}"
             )
-        if model == 'stock.quant':
-            return (
-                f"stock: {data.get('name', '?')} ({data.get('default_code') or '-'}) "
-                f"-> qty={data.get('qty_available')}"
-            )
-        if model in ('pos.category', 'product.attribute', 'product.attribute.value'):
+        if model in ('pos.category', 'product.attribute', 'product.attribute.value', 'product.tag'):
             return f"{op}: {data.get('name', '?')}"
         return f"{op}: {model}"
 
@@ -226,16 +233,18 @@ class CentralSyncError(models.Model):
 
 class CentralSyncChange(models.Model):
     _name = 'central.sync.change'
-    _description = 'Central to Till Master Data & Stock Change Log'
+    _description = 'Central to Till Catalog Change Log'
     _order = 'id desc'
 
     model_name = fields.Selection(
         [
+            ('account.tax', 'Tax'),
+            ('product.tag', 'Product Tag'),
             ('pos.category', 'POS Category'),
             ('product.attribute', 'Product Attribute'),
             ('product.attribute.value', 'Product Attribute Value'),
             ('product.template', 'Product Template'),
-            ('stock.quant', 'Stock On Hand'),
+            ('stock.quant', 'Historical stock entry'),
         ],
         required=True,
         index=True,
@@ -252,7 +261,7 @@ class CentralSyncChange(models.Model):
 
     @api.model
     def _log_change(self, model_name, record_uuid, res_id=0, operation='upsert',
-                    company_id=False, location_id=False):
+                    company_id=False):
         if sync_role() != 'central':
             return
         if self.env.context.get('install_mode') or self.env.context.get('central_to_till_skip_log'):
@@ -265,42 +274,7 @@ class CentralSyncChange(models.Model):
             'record_uuid': record_uuid,
             'res_id': res_id or 0,
             'company_id': company_id or False,
-            'location_id': location_id or False,
         })
-
-    @api.model
-    def action_queue_full_stock_refresh(self):
-        """Queue a stock snapshot entry for every active POS product on Central."""
-        if sync_role() != 'central':
-            raise UserError('Full Stock Refresh can only be triggered on Central.')
-        products = self.env['product.product'].sudo().search([
-            ('active', '=', True),
-            ('available_in_pos', '=', True),
-            ('sale_ok', '=', True),
-            ('company_id', 'in', [False, self.env.company.id]),
-        ])
-        count = 0
-        for prod in products:
-            self._log_change(
-                'stock.quant',
-                _ensure_uuid(prod),
-                res_id=prod.id,
-                company_id=prod.company_id.id if prod.company_id else False,
-            )
-            count += 1
-        return {
-            'type': 'ir.actions.client',
-            'tag': 'display_notification',
-            'params': {
-                'title': 'Full Stock Refresh Queued',
-                'message': (
-                    f'Queued on-hand stock for {count} POS products in the Sync Change Log. '
-                    'Tills will pull the latest stock on their next 1-minute sync.'
-                ),
-                'type': 'success',
-                'sticky': False,
-            },
-        }
 
     # ------------------------------------------------------------------
     # CENTRAL: Serialize changes for a requesting Till
@@ -337,21 +311,6 @@ class CentralSyncChange(models.Model):
         }
 
     @api.model
-    def _serialize_tax(self, tax):
-        price_inc = False
-        if hasattr(tax, 'price_include_override'):
-            price_inc = tax.price_include_override == 'tax_included'
-        elif hasattr(tax, 'price_include'):
-            price_inc = bool(tax.price_include)
-        return {
-            'name': tax.name,
-            'amount': tax.amount,
-            'amount_type': tax.amount_type,
-            'type_tax_use': tax.type_tax_use,
-            'price_include': price_inc,
-        }
-
-    @api.model
     def _serialize_category_path(self, categ):
         """Serialize product.category hierarchy from root to leaf."""
         path = []
@@ -363,7 +322,12 @@ class CentralSyncChange(models.Model):
         return path
 
     @api.model
-    def _serialize_product_template(self, tmpl, company, shop_location):
+    def _serialize_tag(self, tag):
+        tag = tag.with_context(lang='en_US')
+        return dict(sync_uuid=_ensure_uuid(tag), name=tag.name, color=tag.color, sequence=tag.sequence)
+
+    @api.model
+    def _serialize_product_template(self, tmpl, company):
         tmpl = tmpl.with_company(company).with_context(active_test=False)
         taxes = tmpl.taxes_id.filtered(lambda t: t.company_id == company)
         supplier_taxes = tmpl.supplier_taxes_id.filtered(lambda t: t.company_id == company)
@@ -375,7 +339,7 @@ class CentralSyncChange(models.Model):
             })
 
         tags = [
-            {'name': t.name, 'color': t.color}
+            self._serialize_tag(t)
             for t in getattr(tmpl, 'product_tag_ids', self.env['product.tag'])
         ]
 
@@ -396,29 +360,27 @@ class CentralSyncChange(models.Model):
                 ],
             })
 
-        # Map price_extra per (attr_name, val_name)
+        # Prices belong to this template. Keep the label map for older tills.
+        price_extras_by_uuid = {}
         price_extras = {}
         for ptav in tmpl.attribute_line_ids.product_template_value_ids:
             if ptav.price_extra:
+                price_extras_by_uuid[_ensure_uuid(ptav.product_attribute_value_id)] = ptav.price_extra
                 key = f"{ptav.attribute_id.name}::{ptav.name}"
                 price_extras[key] = ptav.price_extra
 
         variants = []
         for var in tmpl.product_variant_ids.with_company(company).with_context(active_test=False):
-            qty = (
-                var.with_context(location=shop_location.id).qty_available
-                if shop_location
-                else var.qty_available
-            )
             var_img = getattr(var, 'image_variant_512', False)
             if isinstance(var_img, bytes):
                 var_img = var_img.decode('ascii')
             var_tags = [
-                {'name': t.name, 'color': t.color}
+                self._serialize_tag(t)
                 for t in getattr(var, 'additional_product_tag_ids', self.env['product.tag'])
             ]
             packagings = [
                 {
+                    'sync_uuid': _ensure_uuid(pk),
                     'name': pk.name,
                     'qty': float(pk.qty),
                     'barcode': pk.barcode or False,
@@ -439,8 +401,8 @@ class CentralSyncChange(models.Model):
                 'additional_tags': var_tags,
                 'packagings': packagings,
                 'image_variant_512': var_img or False,
+                'value_uuids': _value_uuids(var),
                 'signature': _variant_signature(var.product_template_attribute_value_ids),
-                'qty_available': float(qty),
             })
 
         img = tmpl.image_512
@@ -496,6 +458,7 @@ class CentralSyncChange(models.Model):
             'account_expense_code': exp_acc.code if exp_acc else False,
             'attribute_lines': attr_lines,
             'price_extras': price_extras,
+            'price_extras_by_uuid': price_extras_by_uuid,
             'variants': variants,
             'image_512': img or False,
         }
@@ -506,7 +469,6 @@ class CentralSyncChange(models.Model):
         if not config or config.company_id.id != device['company']:
             raise UserError('Invalid device POS configuration')
         company = config.company_id
-        shop_location = config.picking_type_id.default_location_src_id
 
         rows = self.sudo().search(
             [('id', '>', int(since_version))],
@@ -526,6 +488,8 @@ class CentralSyncChange(models.Model):
         # Deduplicate repeated edits to the same (model_name, record_uuid) keeping the latest row
         dedup = {}
         for row in rows:
+            if row.model_name not in MODEL_ORDER:  # Skip old stock rows, advancing the cursor.
+                continue
             if row.company_id and row.company_id.id != company.id:
                 continue
             dedup[(row.model_name, row.record_uuid)] = row
@@ -547,7 +511,19 @@ class CentralSyncChange(models.Model):
                 })
                 continue
 
-            if row.model_name == 'pos.category':
+            if row.model_name == 'product.tag':
+                tag = self.env['product.tag'].sudo().search([('sync_uuid', '=', row.record_uuid)])
+                if not tag:
+                    continue
+                data = self._serialize_tag(tag)
+            elif row.model_name == 'account.tax':
+                rec = self.env['account.tax'].sudo().with_context(active_test=False).search([
+                    ('sync_uuid', '=', row.record_uuid), ('company_id', '=', company.id),
+                ], limit=1)
+                if not rec:
+                    continue
+                data = self._serialize_tax(rec)
+            elif row.model_name == 'pos.category':
                 rec = self.env['pos.category'].sudo().search(
                     [('sync_uuid', '=', row.record_uuid)], limit=1
                 )
@@ -589,34 +565,8 @@ class CentralSyncChange(models.Model):
                     continue
                 if rec.company_id and rec.company_id.id != company.id:
                     continue
-                data = self._serialize_product_template(rec, company, shop_location)
+                data = self._serialize_product_template(rec, company)
 
-            elif row.model_name == 'stock.quant':
-                prod = self.env['product.product'].sudo().with_context(active_test=False).search(
-                    [('sync_uuid', '=', row.record_uuid)], limit=1
-                )
-                if not prod and row.res_id:
-                    prod = self.env['product.product'].sudo().with_context(active_test=False).browse(
-                        row.res_id
-                    ).exists()
-                if not prod:
-                    continue
-                if prod.company_id and prod.company_id.id != company.id:
-                    continue
-                qty = (
-                    prod.with_context(location=shop_location.id).qty_available
-                    if shop_location
-                    else prod.qty_available
-                )
-                data = {
-                    'sync_uuid': _ensure_uuid(prod),
-                    'template_sync_uuid': _ensure_uuid(prod.product_tmpl_id),
-                    'default_code': prod.default_code or False,
-                    'barcode': prod.barcode or False,
-                    'name': prod.product_tmpl_id.name,
-                    'signature': _variant_signature(prod.product_template_attribute_value_ids),
-                    'qty_available': float(qty),
-                }
             else:
                 continue
 
@@ -639,11 +589,6 @@ class CentralSyncChange(models.Model):
     # ------------------------------------------------------------------
 
     @api.model
-    def _cron_pull_changes(self):
-        if sync_role() == 'till':
-            self._pull_once()
-
-    @api.model
     def _pull_once(self, limit=100):
         if sync_role() != 'till':
             raise UserError('Till only')
@@ -660,6 +605,16 @@ class CentralSyncChange(models.Model):
         headers = {'Authorization': 'Bearer ' + token}
 
         icp = self.env['ir.config_parameter'].sudo()
+        checkpoint = 'central_to_till.last_version'
+        saved = icp.get_param(checkpoint)
+        if saved is False:
+            # A restored Central backup contains the catalog and its change log.
+            # Only the local snapshot is safe here: Central may have moved ahead.
+            since = self.sudo().search([], order='id desc', limit=1).id or 0
+            icp.set_param(checkpoint, str(since))
+            _logger.info('Initialized till catalog checkpoint from local snapshot at %s', since)
+        else:
+            since = int(saved)
         applied_total = 0
         start = time.monotonic()
 
@@ -675,13 +630,12 @@ class CentralSyncChange(models.Model):
         for _ in range(5):
             if time.monotonic() - start > 30:
                 break
-            since = int(icp.get_param('central_to_till.last_version', '0') or '0')
             payload = None
             for attempt in range(2):
                 try:
                     res = requests.get(
                         f'{base}/api/sync/v1/catalog/changes',
-                        params={'since': since, 'limit': limit},
+                        params={'since': since, 'limit': limit, 'catalog_only': '1', 'tax_uuid': '1'},
                         headers=headers,
                         timeout=(5, 25),
                         allow_redirects=False,
@@ -709,6 +663,8 @@ class CentralSyncChange(models.Model):
             Err = self.env['central.sync.error'].sudo()
             TillLog = self.env['till.sync.log'].sudo()
             for item in changes:
+                if item.get('model') == 'stock.quant':  # Pre-upgrade central
+                    continue
                 try:
                     with self.env.cr.savepoint():
                         ctx_env._apply_change(item)
@@ -731,7 +687,8 @@ class CentralSyncChange(models.Model):
                     Err._record_failure(item, f'{type(exc).__name__}: {exc}')
 
             if latest > since:
-                icp.set_param('central_to_till.last_version', str(latest))
+                since = latest
+                icp.set_param(checkpoint, str(since))
 
             if not payload.get('has_more'):
                 break
@@ -742,10 +699,19 @@ class CentralSyncChange(models.Model):
     def _apply_change(self, item):
         model_name = item['model']
         op = item['operation']
-        rec_uuid = item['sync_uuid']
+        rec_uuid = _checked_uuid(item['sync_uuid'])
         data = item.get('data') or {}
+        if data.get('sync_uuid', rec_uuid) != rec_uuid:
+            raise UserError('Catalog change and record UUIDs differ')
 
-        if model_name == 'pos.category':
+        if model_name == 'product.tag':
+            if op == 'delete':
+                self.env['product.tag'].sudo().search([('sync_uuid', '=', rec_uuid)]).unlink()
+            else:
+                self._sync_tag(dict(data, sync_uuid=rec_uuid), direct=True)
+        elif model_name == 'account.tax':
+            self._apply_tax(op, rec_uuid, data, self._catalog_company())
+        elif model_name == 'pos.category':
             self._apply_pos_category(op, rec_uuid, data)
         elif model_name == 'product.attribute':
             self._apply_attribute(op, rec_uuid, data)
@@ -753,27 +719,23 @@ class CentralSyncChange(models.Model):
             self._apply_attribute_value(op, rec_uuid, data)
         elif model_name == 'product.template':
             self._apply_product_template(op, rec_uuid, data)
-        elif model_name == 'stock.quant':
-            self._apply_stock_snapshot(rec_uuid, data)
 
     @api.model
     def _find_or_create_pos_category(self, rec_uuid, name, vals=None):
+        _checked_uuid(rec_uuid)
         Cat = self.env['pos.category'].sudo()
         cat = Cat.search([('sync_uuid', '=', rec_uuid)], limit=1)
-        if not cat and name:
-            cat = Cat.search([('name', '=', name), ('sync_linked', '=', False)], limit=1)
         write_vals = dict(vals or {})
-        write_vals['sync_uuid'] = rec_uuid
-        write_vals['sync_linked'] = True
         if name:
             write_vals.setdefault('name', name)
         if cat:
             cat.write(write_vals)
             return cat
-        return Cat.create(write_vals)
+        return Cat.create(dict(write_vals, sync_uuid=rec_uuid))
 
     @api.model
     def _apply_pos_category(self, op, rec_uuid, data):
+        _checked_uuid(rec_uuid)
         Cat = self.env['pos.category'].sudo()
         if op == 'delete':
             cat = Cat.search([('sync_uuid', '=', rec_uuid)], limit=1)
@@ -798,28 +760,20 @@ class CentralSyncChange(models.Model):
 
     @api.model
     def _find_or_create_attribute(self, rec_uuid, name, create_variant='always',
-                                  display_type='radio', sequence=0):
-        Attr = self.env['product.attribute'].sudo()
+                                  display_type=None, sequence=None):
+        _checked_uuid(rec_uuid)
+        Attr = self.env['product.attribute'].sudo().with_context(active_test=False)
         attr = Attr.search([('sync_uuid', '=', rec_uuid)], limit=1)
-        if not attr and name:
-            attr = Attr.search([('name', '=', name), ('sync_linked', '=', False)], limit=1)
+        # A value or template may only reference its parent attribute.
+        vals = {'name': name}
+        if display_type is not None:
+            vals['display_type'] = display_type
+        if sequence is not None:
+            vals['sequence'] = sequence
         if attr:
-            attr.write({
-                'sync_uuid': rec_uuid,
-                'sync_linked': True,
-                'name': name,
-                'display_type': display_type,
-                'sequence': sequence,
-            })
+            attr.write(vals)
             return attr
-        return Attr.create({
-            'sync_uuid': rec_uuid,
-            'sync_linked': True,
-            'name': name,
-            'create_variant': create_variant,
-            'display_type': display_type,
-            'sequence': sequence,
-        })
+        return Attr.create(dict(vals, sync_uuid=rec_uuid, create_variant=create_variant))
 
     @api.model
     def _apply_attribute(self, op, rec_uuid, data):
@@ -834,25 +788,19 @@ class CentralSyncChange(models.Model):
         )
 
     @api.model
-    def _find_or_create_attribute_value(self, rec_uuid, name, attr, sequence=0):
-        Val = self.env['product.attribute.value'].sudo()
+    def _find_or_create_attribute_value(self, rec_uuid, name, attr, sequence=None):
+        _checked_uuid(rec_uuid)
+        Val = self.env['product.attribute.value'].sudo().with_context(active_test=False)
         val = Val.search([('sync_uuid', '=', rec_uuid)], limit=1)
-        if not val and name:
-            val = Val.search([
-                ('attribute_id', '=', attr.id),
-                ('name', '=', name),
-                ('sync_linked', '=', False),
-            ], limit=1)
+        vals = {'name': name}
+        if sequence is not None:
+            vals['sequence'] = sequence
         if val:
-            val.write({'sync_uuid': rec_uuid, 'sync_linked': True, 'name': name, 'sequence': sequence})
+            if val.attribute_id != attr:
+                raise UserError('Attribute value UUID belongs to another attribute')
+            val.write(vals)
             return val
-        return Val.create({
-            'sync_uuid': rec_uuid,
-            'sync_linked': True,
-            'name': name,
-            'attribute_id': attr.id,
-            'sequence': sequence,
-        })
+        return Val.create(dict(vals, sync_uuid=rec_uuid, attribute_id=attr.id))
 
     @api.model
     def _apply_attribute_value(self, op, rec_uuid, data):
@@ -866,25 +814,13 @@ class CentralSyncChange(models.Model):
         )
 
     @api.model
-    def _match_taxes(self, tax_specs, company):
-        Tax = self.env['account.tax'].sudo()
-        matched = []
-        for spec in tax_specs or []:
-            tax = Tax.search([
-                ('company_id', '=', company.id),
-                ('type_tax_use', '=', spec['type_tax_use']),
-                ('name', '=', spec['name']),
-                ('amount', '=', spec['amount']),
-            ], limit=1)
-            if not tax:
-                tax = Tax.search([
-                    ('company_id', '=', company.id),
-                    ('type_tax_use', '=', spec['type_tax_use']),
-                    ('amount', '=', spec['amount']),
-                ], limit=1)
-            if tax:
-                matched.append(tax.id)
-        return matched
+    def _catalog_company(self):
+        if os.environ.get('POS_SYNC_CONFIG'):
+            cfg = self.env['pos.config'].sudo().browse(int(os.environ['POS_SYNC_CONFIG'])).exists()
+            if not cfg:
+                raise UserError('Invalid till configuration')
+            return cfg.company_id
+        return self.env.company
 
     @api.model
     def _find_or_create_category_path(self, path):
@@ -902,43 +838,77 @@ class CentralSyncChange(models.Model):
         return parent
 
     @api.model
+    def _sync_tag(self, spec, direct=False):
+        Tag = self.env['product.tag'].sudo().with_context(lang='en_US')
+        if 'sync_uuid' not in spec:
+            # A queued legacy product cannot safely rename or recreate a tag.
+            tag = Tag.search([('name', '=', spec['name'])])
+            if len(tag) != 1:
+                raise UserError('Unmatched legacy tag: %s' % spec['name'])
+            return tag
+        key = _checked_uuid(spec['sync_uuid'])
+        tag = Tag.search([('sync_uuid', '=', key)])
+        vals = {k: spec[k] for k in ('name', 'color', 'sequence')}
+        if tag:
+            # A retried product snapshot must not undo a later tag edit.
+            if direct:
+                tag.write(vals)
+            return tag
+        if self.env['till.sync.log'].sudo().search_count([
+                ('model_name', '=', 'product.tag'), ('record_uuid', '=', key),
+                ('operation', '=', 'delete'), ('state', '=', 'applied')], limit=1):
+            return Tag
+        return Tag.create(dict(vals, sync_uuid=key))
+
+    @api.model
     def _find_or_create_product_tags(self, tag_specs):
-        Tag = self.env['product.tag'].sudo()
-        ids = []
-        for spec in tag_specs or []:
-            name = spec.get('name')
-            if not name:
-                continue
-            tag = Tag.search([('name', '=', name)], limit=1)
-            if not tag:
-                tag = Tag.create({'name': name, 'color': spec.get('color', 0)})
-            ids.append(tag.id)
-        return ids
+        return [tag.id for tag in map(self._sync_tag, tag_specs or []) if tag]
+
+    @api.model
+    def _unlinked_product(self, data, company):
+        Product = self.env['product.product'].sudo().with_context(active_test=False)
+        variants = data.get('variants') or []
+        specs = [data, *variants]
+        domain = [('company_id', 'in', [False, company.id])]
+        codes = {s['default_code'] for s in specs if s.get('default_code')}
+        bars = {s['barcode'] for s in specs if s.get('barcode')}
+        if not codes and not bars:
+            return Product
+        matches = Product.search(domain + ['|', ('default_code', 'in', list(codes)),
+                                            ('barcode', 'in', list(bars))], limit=2)
+        if not matches:
+            return Product
+        if len(matches) != 1 or matches.product_tmpl_id.sync_linked:
+            raise UserError('SKU or barcode is ambiguous or already linked to another product.')
+        tmpl = matches.product_tmpl_id
+        if (len(variants) != 1 or data.get('attribute_lines') or tmpl.attribute_line_ids
+                or len(tmpl.product_variant_ids) != 1 or variants[0].get('value_uuids')
+                or variants[0].get('signature')):
+            raise UserError('Cannot safely link product variants by SKU or barcode.')
+        if (len(codes) > 1 or len(bars) > 1
+                or (codes and matches.default_code and matches.default_code not in codes)
+                or (bars and matches.barcode and matches.barcode not in bars)):
+            raise UserError('SKU and barcode conflict with the local product.')
+        return matches
 
     @api.model
     def _apply_product_template(self, op, rec_uuid, data):
+        _checked_uuid(rec_uuid)
         Tmpl = self.env['product.template'].sudo().with_context(active_test=False)
         tmpl = Tmpl.search([('sync_uuid', '=', rec_uuid)], limit=1)
 
         if op == 'delete':
             if tmpl:
-                tmpl.write({'active': False, 'available_in_pos': False})
+                tmpl.write({'active': False, 'available_in_pos': False, 'sync_linked': True})
             return
 
-        # Fallback match ONLY unlinked pre-sync templates (never hijack an already-linked renamed product!)
-        if not tmpl and data.get('default_code'):
-            tmpl = Tmpl.search([('default_code', '=', data['default_code']), ('sync_linked', '=', False)], limit=1)
-        if not tmpl and data.get('barcode'):
-            tmpl = Tmpl.search([('barcode', '=', data['barcode']), ('sync_linked', '=', False)], limit=1)
-        if not tmpl and data.get('name'):
-            tmpl = Tmpl.search([('name', '=', data['name']), ('sync_linked', '=', False)], limit=1)
-
-        company = self.env.company
-        if os.environ.get('POS_SYNC_CONFIG'):
-            cfg = self.env['pos.config'].sudo().browse(int(os.environ['POS_SYNC_CONFIG'])).exists()
-            if cfg:
-                company = cfg.company_id
+        company = self._catalog_company()
         Tmpl = Tmpl.with_company(company)
+        if not tmpl:
+            candidate = self._unlinked_product(data, company)
+            if candidate:
+                tmpl = candidate.product_tmpl_id
+                candidate.write({'sync_uuid': _checked_uuid(data['variants'][0]['sync_uuid'])})
 
         # Match / create POS categories
         pos_cat_ids = [
@@ -950,8 +920,8 @@ class CentralSyncChange(models.Model):
         categ = self._find_or_create_category_path(data.get('categ_path') or [])
 
         # Match sales & supplier taxes
-        tax_ids = self._match_taxes(data.get('taxes'), company)
-        supplier_tax_ids = self._match_taxes(data.get('supplier_taxes'), company)
+        tax_ids = self._match_taxes(data.get('taxes'), company, 'sale')
+        supplier_tax_ids = self._match_taxes(data.get('supplier_taxes'), company, 'purchase')
 
         # Match / create product tags
         tag_ids = self._find_or_create_product_tags(data.get('product_tags'))
@@ -965,8 +935,6 @@ class CentralSyncChange(models.Model):
             uom_po = self.env['uom.uom'].sudo().search([('name', '=', data['uom_po_name'])], limit=1)
 
         vals = {
-            'sync_uuid': rec_uuid,
-            'sync_linked': True,
             'name': data['name'],
             'active': bool(data.get('active', True)),
             'sale_ok': bool(data.get('sale_ok', True)),
@@ -1038,6 +1006,8 @@ class CentralSyncChange(models.Model):
         if data.get('image_512'):
             vals['image_1920'] = data['image_512']
 
+        existing_ids = set(tmpl.with_context(active_test=False).product_variant_ids.ids)
+        vals.update(sync_uuid=rec_uuid, sync_linked=True)
         if tmpl:
             tmpl.with_company(company).write(vals)
         else:
@@ -1067,32 +1037,50 @@ class CentralSyncChange(models.Model):
                         'value_ids': [Command.set(val_ids)],
                     })
 
-            # Apply price_extra on ptavs
-            price_extras = data.get('price_extras') or {}
+            # An empty UUID map explicitly clears all surcharges.
+            by_uuid = 'price_extras_by_uuid' in data
+            price_extras = data['price_extras_by_uuid'] if by_uuid else data.get('price_extras') or {}
+            seen = set()
             for ptav in tmpl.attribute_line_ids.product_template_value_ids:
-                key = f"{ptav.attribute_id.name}::{ptav.name}"
+                if by_uuid:
+                    key = _checked_uuid(ptav.product_attribute_value_id.sync_uuid)
+                else:
+                    key = f"{ptav.attribute_id.name}::{ptav.name}"
+                    if key in price_extras and key in seen:
+                        raise UserError('Ambiguous legacy variant price for %s. Refresh from upgraded Central.' % key)
+                seen.add(key)
                 desired = float(price_extras.get(key, 0.0))
                 if ptav.price_extra != desired:
                     ptav.write({'price_extra': desired})
+            if by_uuid and set(price_extras) - seen:
+                raise UserError('Variant price refers to an unknown attribute value UUID.')
 
-        # Sync variant-level fields (sync_uuid, SKU, barcode, cost price, weight, volume, tags, packagings, image, stock)
-        local_vars = tmpl.product_variant_ids.with_company(company).with_context(active_test=False)
+        # Sync variant-level fields (sync_uuid, SKU, barcode, cost price, weight, volume, tags, packagings, image)
+        local_vars = tmpl.with_context(active_test=False).product_variant_ids.with_company(company)
+        # Odoo generates provisional variants when we create a template or add options.
+        # Never reassign a variant that existed before this import.
+        generated = local_vars.filtered(lambda v: v.id not in existing_ids)
         Pack = self.env['product.packaging'].sudo()
         for vspec in (data.get('variants') or []):
-            sig = vspec.get('signature') or []
-            var = local_vars.filtered(lambda p: p.sync_uuid == vspec['sync_uuid'])[:1]
+            variant_uuid = _checked_uuid(vspec['sync_uuid'])
+            var = local_vars.filtered(lambda v: v.sync_uuid == variant_uuid)
             if not var:
-                var = local_vars.filtered(
-                    lambda p: _variant_signature(p.product_template_attribute_value_ids) == sig
-                )[:1]
+                if 'value_uuids' in vspec:
+                    keys = sorted(_checked_uuid(key) for key in vspec['value_uuids'])
+                    var = generated.filtered(lambda v: _value_uuids(v) == keys)
+                else:
+                    # Older queued snapshots lack value UUIDs. Only bind brand new rows.
+                    sig = vspec.get('signature') or []
+                    var = generated.filtered(lambda v: _variant_signature(v.product_template_attribute_value_ids) == sig)
+                if len(var) != 1:
+                    raise UserError('Cannot safely identify new variant %s' % variant_uuid)
+                var.write({'sync_uuid': variant_uuid})
+            generated -= var
             if var:
                 vvals = {
-                    'sync_uuid': vspec['sync_uuid'],
-                    'sync_linked': True,
                     'default_code': vspec.get('default_code') or False,
                     'barcode': vspec.get('barcode') or False,
                     'active': bool(vspec.get('active', True)),
-                    'central_qty_available': float(vspec.get('qty_available', 0.0)),
                 }
                 if 'standard_price' in vspec:
                     vvals['standard_price'] = float(vspec['standard_price'])
@@ -1111,12 +1099,21 @@ class CentralSyncChange(models.Model):
 
                 # Sync product packagings (box/pack barcodes)
                 if 'packagings' in vspec:
-                    existing_packs = {
-                        (pk.barcode or pk.name): pk for pk in var.packaging_ids
-                    }
+                    existing_packs = var.packaging_ids
                     keep_ids = set()
+                    legacy = False
                     for pspec in vspec['packagings']:
-                        pkey = pspec.get('barcode') or pspec.get('name')
+                        if 'sync_uuid' in pspec:
+                            key = _checked_uuid(pspec['sync_uuid'])
+                            pack = existing_packs.filtered(lambda p: p.sync_uuid == key)
+                        else:
+                            # Queued legacy snapshots must never replace an existing pack.
+                            legacy = True
+                            barcode = pspec.get('barcode') or False
+                            pack = existing_packs.filtered(
+                                lambda p: p.barcode == barcode and (barcode or p.name == pspec['name']))
+                            if len(pack) != 1:
+                                raise UserError('Cannot safely match legacy packaging. Refresh from Central.')
                         pvals = {
                             'name': pspec['name'],
                             'product_id': var.id,
@@ -1128,36 +1125,16 @@ class CentralSyncChange(models.Model):
                             pvals['sales'] = bool(pspec.get('sales', True))
                         if hasattr(Pack, 'purchase'):
                             pvals['purchase'] = bool(pspec.get('purchase', True))
-                        if pkey in existing_packs:
-                            existing_packs[pkey].write(pvals)
-                            keep_ids.add(existing_packs[pkey].id)
+                        if pack:
+                            if pack.id in keep_ids:
+                                raise UserError('Duplicate packaging in catalog update.')
+                            pack.write(pvals)
                         else:
-                            new_pk = Pack.create(pvals)
-                            keep_ids.add(new_pk.id)
-                    to_remove = var.packaging_ids.filtered(lambda pk: pk.id not in keep_ids)
+                            pack = Pack.create(dict(pvals, sync_uuid=key))
+                        keep_ids.add(pack.id)
+                    to_remove = existing_packs.filtered(lambda pk: pk.id not in keep_ids)
                     if to_remove:
+                        if legacy or self.env['stock.move'].sudo().search_count(
+                                [('product_packaging_id', 'in', to_remove.ids)], limit=1):
+                            raise UserError('Cannot remove unmatched or referenced packaging. Check Central.')
                         to_remove.unlink()
-
-                var._sync_till_local_quant()
-
-    @api.model
-    def _apply_stock_snapshot(self, rec_uuid, data):
-        Prod = self.env['product.product'].sudo().with_context(active_test=False)
-        prod = Prod.search([('sync_uuid', '=', rec_uuid)], limit=1)
-        if not prod and data.get('default_code'):
-            prod = Prod.search([('default_code', '=', data['default_code']), ('sync_linked', '=', False)], limit=1)
-        if not prod and data.get('barcode'):
-            prod = Prod.search([('barcode', '=', data['barcode']), ('sync_linked', '=', False)], limit=1)
-        if not prod and data.get('name'):
-            sig = data.get('signature') or []
-            candidates = Prod.search([('product_tmpl_id.name', '=', data['name']), ('sync_linked', '=', False)])
-            prod = candidates.filtered(
-                lambda p: _variant_signature(p.product_template_attribute_value_ids) == sig
-            )[:1]
-        if prod:
-            prod.write({
-                'sync_uuid': rec_uuid,
-                'sync_linked': True,
-                'central_qty_available': float(data.get('qty_available', 0.0)),
-            })
-            prod._sync_till_local_quant()
