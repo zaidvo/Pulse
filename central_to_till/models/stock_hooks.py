@@ -89,7 +89,8 @@ class ProductStockSnapshot(models.Model):
                 prod.effective_qty_available = prod.qty_available
 
     def _sync_till_local_quant(self):
-        """Mirror Central snapshot (minus pending local sales) into Till's native WH/Stock quant."""
+        """Mirror Central snapshot (minus pending local sales) into Till's native WH/Stock quant
+        using Odoo's inventory adjustment so every sync correction creates a real stock.move."""
         if sync_role() != 'till':
             return
         cfg_id = os.environ.get('POS_SYNC_CONFIG')
@@ -112,7 +113,26 @@ class ProductStockSnapshot(models.Model):
             current_qty = float(prod_loc.qty_available)
             delta = target_qty - current_qty
             if abs(delta) > 1e-6:
-                Quant._update_available_quantity(prod, loc, delta)
+                quant = Quant.search([
+                    ('product_id', '=', prod.id),
+                    ('location_id', '=', loc.id),
+                    ('lot_id', '=', False),
+                    ('package_id', '=', False),
+                    ('owner_id', '=', False),
+                ], limit=1)
+                if quant:
+                    quant.with_context(inventory_mode=True).write({
+                        'inventory_quantity': target_qty,
+                    })
+                else:
+                    quant = Quant.with_context(inventory_mode=True).create({
+                        'product_id': prod.id,
+                        'location_id': loc.id,
+                        'inventory_quantity': target_qty,
+                    })
+                quant.with_context(
+                    inventory_name=f'Central -> Till Stock Sync ({current_qty:g} -> {target_qty:g})'
+                ).action_apply_inventory()
 
 
 class StockQuantSync(models.Model):

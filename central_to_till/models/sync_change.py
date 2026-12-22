@@ -65,6 +65,58 @@ class CentralStockAlert(models.Model):
     note = fields.Char()
 
 
+class TillSyncLog(models.Model):
+    _name = 'till.sync.log'
+    _description = 'Till Incoming Sync History (Changes Received from Central)'
+    _order = 'id desc'
+
+    version = fields.Integer(string='Central Version', index=True)
+    model_name = fields.Char(string='Model', required=True, index=True)
+    operation = fields.Char(default='upsert')
+    record_uuid = fields.Char(string='Record UUID', index=True)
+    summary = fields.Char(string='Details')
+    state = fields.Selection(
+        [('applied', 'Applied'), ('failed', 'Failed')],
+        default='applied',
+        required=True,
+        index=True,
+    )
+    payload_json = fields.Text(string='Raw Payload')
+    error_message = fields.Text(string='Error')
+
+    @api.model
+    def _build_summary(self, item):
+        model = item.get('model') or ''
+        op = item.get('operation') or 'upsert'
+        data = item.get('data') or {}
+        if model == 'product.template':
+            return (
+                f"{op}: {data.get('name', '?')} | price={data.get('list_price')} "
+                f"| cost={data.get('standard_price')} | sku={data.get('default_code') or '-'}"
+            )
+        if model == 'stock.quant':
+            return (
+                f"stock: {data.get('name', '?')} ({data.get('default_code') or '-'}) "
+                f"-> qty={data.get('qty_available')}"
+            )
+        if model in ('pos.category', 'product.attribute', 'product.attribute.value'):
+            return f"{op}: {data.get('name', '?')}"
+        return f"{op}: {model}"
+
+    @api.model
+    def _log_received(self, item, state='applied', error_message=False):
+        return self.sudo().create({
+            'version': int(item.get('version') or 0),
+            'model_name': item.get('model') or 'unknown',
+            'operation': item.get('operation') or 'upsert',
+            'record_uuid': item.get('sync_uuid') or '',
+            'summary': self._build_summary(item),
+            'state': state,
+            'payload_json': json.dumps(item),
+            'error_message': str(error_message)[:2000] if error_message else False,
+        })
+
+
 class CentralSyncError(models.Model):
     _name = 'central.sync.error'
     _description = 'Till Failed Sync Item & Retry Queue'
@@ -139,11 +191,13 @@ class CentralSyncError(models.Model):
         try:
             with self.env.cr.savepoint():
                 ctx_change._apply_change(item)
+            self.env['till.sync.log']._log_received(item, state='applied')
             self.sudo().write({'state': 'resolved', 'next_retry_at': False, 'last_error': False})
             return True
         except Exception as exc:
             _logger.warning('Central->Till retry failed for error #%s (%s %s): %s',
                             self.id, self.model_name, self.record_uuid, exc)
+            self.env['till.sync.log']._log_received(item, state='failed', error_message=f'{type(exc).__name__}: {exc}')
             self._record_failure(item, f'{type(exc).__name__}: {exc}')
             return False
 
@@ -298,15 +352,32 @@ class CentralSyncChange(models.Model):
         }
 
     @api.model
+    def _serialize_category_path(self, categ):
+        """Serialize product.category hierarchy from root to leaf."""
+        path = []
+        cur = categ
+        while cur:
+            path.append(cur.name)
+            cur = cur.parent_id
+        path.reverse()
+        return path
+
+    @api.model
     def _serialize_product_template(self, tmpl, company, shop_location):
         tmpl = tmpl.with_company(company).with_context(active_test=False)
         taxes = tmpl.taxes_id.filtered(lambda t: t.company_id == company)
+        supplier_taxes = tmpl.supplier_taxes_id.filtered(lambda t: t.company_id == company)
         pos_cats = []
         for c in tmpl.pos_categ_ids:
             pos_cats.append({
                 'sync_uuid': _ensure_uuid(c),
                 'name': c.name,
             })
+
+        tags = [
+            {'name': t.name, 'color': t.color}
+            for t in getattr(tmpl, 'product_tag_ids', self.env['product.tag'])
+        ]
 
         attr_lines = []
         for line in tmpl.attribute_line_ids:
@@ -333,17 +404,41 @@ class CentralSyncChange(models.Model):
                 price_extras[key] = ptav.price_extra
 
         variants = []
-        for var in tmpl.product_variant_ids.with_context(active_test=False):
+        for var in tmpl.product_variant_ids.with_company(company).with_context(active_test=False):
             qty = (
                 var.with_context(location=shop_location.id).qty_available
                 if shop_location
                 else var.qty_available
             )
+            var_img = getattr(var, 'image_variant_512', False)
+            if isinstance(var_img, bytes):
+                var_img = var_img.decode('ascii')
+            var_tags = [
+                {'name': t.name, 'color': t.color}
+                for t in getattr(var, 'additional_product_tag_ids', self.env['product.tag'])
+            ]
+            packagings = [
+                {
+                    'name': pk.name,
+                    'qty': float(pk.qty),
+                    'barcode': pk.barcode or False,
+                    'sales': bool(getattr(pk, 'sales', True)),
+                    'purchase': bool(getattr(pk, 'purchase', True)),
+                    'sequence': pk.sequence,
+                }
+                for pk in getattr(var, 'packaging_ids', self.env['product.packaging'])
+            ]
             variants.append({
                 'sync_uuid': _ensure_uuid(var),
                 'default_code': var.default_code or False,
                 'barcode': var.barcode or False,
                 'active': bool(var.active),
+                'standard_price': float(var.standard_price),
+                'weight': float(var.weight or 0.0),
+                'volume': float(var.volume or 0.0),
+                'additional_tags': var_tags,
+                'packagings': packagings,
+                'image_variant_512': var_img or False,
                 'signature': _variant_signature(var.product_template_attribute_value_ids),
                 'qty_available': float(qty),
             })
@@ -352,22 +447,53 @@ class CentralSyncChange(models.Model):
         if isinstance(img, bytes):
             img = img.decode('ascii')
 
+        inc_acc = getattr(tmpl, 'property_account_income_id', False)
+        exp_acc = getattr(tmpl, 'property_account_expense_id', False)
+
         return {
             'sync_uuid': _ensure_uuid(tmpl),
             'name': tmpl.name,
             'active': bool(tmpl.active),
             'sale_ok': bool(tmpl.sale_ok),
+            'purchase_ok': bool(tmpl.purchase_ok),
             'available_in_pos': bool(tmpl.available_in_pos),
+            'to_weight': bool(getattr(tmpl, 'to_weight', False)),
+            'is_favorite': bool(getattr(tmpl, 'is_favorite', False)),
             'type': tmpl.type,
             'is_storable': bool(getattr(tmpl, 'is_storable', False)),
+            'tracking': getattr(tmpl, 'tracking', 'none') or 'none',
+            'sequence': tmpl.sequence,
+            'color': tmpl.color,
             'list_price': float(tmpl.list_price),
+            'standard_price': float(tmpl.standard_price),
             'default_code': tmpl.default_code or False,
             'barcode': tmpl.barcode or False,
+            'weight': float(tmpl.weight or 0.0),
+            'volume': float(tmpl.volume or 0.0),
+            'sale_delay': int(getattr(tmpl, 'sale_delay', 0) or 0),
+            'invoice_policy': getattr(tmpl, 'invoice_policy', False) or False,
+            'purchase_method': getattr(tmpl, 'purchase_method', False) or False,
+            'expense_policy': getattr(tmpl, 'expense_policy', False) or False,
+            'description': tmpl.description or False,
             'description_sale': tmpl.description_sale or False,
+            'description_purchase': tmpl.description_purchase or False,
+            'public_description': getattr(tmpl, 'public_description', False) or False,
+            'description_picking': getattr(tmpl, 'description_picking', False) or False,
+            'description_pickingin': getattr(tmpl, 'description_pickingin', False) or False,
+            'description_pickingout': getattr(tmpl, 'description_pickingout', False) or False,
+            'sale_line_warn': getattr(tmpl, 'sale_line_warn', False) or False,
+            'sale_line_warn_msg': getattr(tmpl, 'sale_line_warn_msg', False) or False,
+            'purchase_line_warn': getattr(tmpl, 'purchase_line_warn', False) or False,
+            'purchase_line_warn_msg': getattr(tmpl, 'purchase_line_warn_msg', False) or False,
+            'categ_path': self._serialize_category_path(tmpl.categ_id) if tmpl.categ_id else [],
             'uom_name': tmpl.uom_id.name if tmpl.uom_id else False,
             'uom_po_name': tmpl.uom_po_id.name if tmpl.uom_po_id else False,
             'taxes': [self._serialize_tax(t) for t in taxes],
+            'supplier_taxes': [self._serialize_tax(t) for t in supplier_taxes],
             'pos_categories': pos_cats,
+            'product_tags': tags,
+            'account_income_code': inc_acc.code if inc_acc else False,
+            'account_expense_code': exp_acc.code if exp_acc else False,
             'attribute_lines': attr_lines,
             'price_extras': price_extras,
             'variants': variants,
@@ -581,10 +707,12 @@ class CentralSyncChange(models.Model):
 
             ctx_env = self.sudo().with_context(central_to_till_applying=True)
             Err = self.env['central.sync.error'].sudo()
+            TillLog = self.env['till.sync.log'].sudo()
             for item in changes:
                 try:
                     with self.env.cr.savepoint():
                         ctx_env._apply_change(item)
+                    TillLog._log_received(item, state='applied')
                     applied_total += 1
                     # Auto-resolve any prior error for this same record
                     stale = Err.search([
@@ -599,6 +727,7 @@ class CentralSyncChange(models.Model):
                         'Central->Till apply failed for %s %s (v%s); queued for retry: %s',
                         item.get('model'), item.get('sync_uuid'), item.get('version'), exc,
                     )
+                    TillLog._log_received(item, state='failed', error_message=f'{type(exc).__name__}: {exc}')
                     Err._record_failure(item, f'{type(exc).__name__}: {exc}')
 
             if latest > since:
@@ -758,6 +887,35 @@ class CentralSyncChange(models.Model):
         return matched
 
     @api.model
+    def _find_or_create_category_path(self, path):
+        """Find or create a product.category hierarchy from root to leaf."""
+        if not path:
+            return False
+        Cat = self.env['product.category'].sudo()
+        parent = False
+        for seg in path:
+            domain = [('name', '=', seg), ('parent_id', '=', parent.id if parent else False)]
+            cat = Cat.search(domain, limit=1)
+            if not cat:
+                cat = Cat.create({'name': seg, 'parent_id': parent.id if parent else False})
+            parent = cat
+        return parent
+
+    @api.model
+    def _find_or_create_product_tags(self, tag_specs):
+        Tag = self.env['product.tag'].sudo()
+        ids = []
+        for spec in tag_specs or []:
+            name = spec.get('name')
+            if not name:
+                continue
+            tag = Tag.search([('name', '=', name)], limit=1)
+            if not tag:
+                tag = Tag.create({'name': name, 'color': spec.get('color', 0)})
+            ids.append(tag.id)
+        return ids
+
+    @api.model
     def _apply_product_template(self, op, rec_uuid, data):
         Tmpl = self.env['product.template'].sudo().with_context(active_test=False)
         tmpl = Tmpl.search([('sync_uuid', '=', rec_uuid)], limit=1)
@@ -780,6 +938,7 @@ class CentralSyncChange(models.Model):
             cfg = self.env['pos.config'].sudo().browse(int(os.environ['POS_SYNC_CONFIG'])).exists()
             if cfg:
                 company = cfg.company_id
+        Tmpl = Tmpl.with_company(company)
 
         # Match / create POS categories
         pos_cat_ids = [
@@ -787,8 +946,15 @@ class CentralSyncChange(models.Model):
             for c in (data.get('pos_categories') or [])
         ]
 
-        # Match taxes
+        # Match / create internal product category
+        categ = self._find_or_create_category_path(data.get('categ_path') or [])
+
+        # Match sales & supplier taxes
         tax_ids = self._match_taxes(data.get('taxes'), company)
+        supplier_tax_ids = self._match_taxes(data.get('supplier_taxes'), company)
+
+        # Match / create product tags
+        tag_ids = self._find_or_create_product_tags(data.get('product_tags'))
 
         # Match UoM
         uom = False
@@ -804,15 +970,64 @@ class CentralSyncChange(models.Model):
             'name': data['name'],
             'active': bool(data.get('active', True)),
             'sale_ok': bool(data.get('sale_ok', True)),
+            'purchase_ok': bool(data.get('purchase_ok', True)),
             'available_in_pos': bool(data.get('available_in_pos', True)),
             'type': data.get('type', 'consu'),
             'list_price': float(data.get('list_price', 0.0)),
+            'description': data.get('description') or False,
             'description_sale': data.get('description_sale') or False,
+            'description_purchase': data.get('description_purchase') or False,
             'pos_categ_ids': [Command.set(pos_cat_ids)],
             'taxes_id': [Command.set(tax_ids)],
+            'supplier_taxes_id': [Command.set(supplier_tax_ids)],
         }
+        if 'standard_price' in data and not data.get('attribute_lines'):
+            vals['standard_price'] = float(data['standard_price'])
+        if 'sequence' in data:
+            vals['sequence'] = int(data['sequence'])
+        if 'color' in data:
+            vals['color'] = int(data['color'])
+        if 'weight' in data and not data.get('attribute_lines'):
+            vals['weight'] = float(data['weight'] or 0.0)
+        if 'volume' in data and not data.get('attribute_lines'):
+            vals['volume'] = float(data['volume'] or 0.0)
+        if categ:
+            vals['categ_id'] = categ.id
         if hasattr(Tmpl, 'is_storable'):
             vals['is_storable'] = bool(data.get('is_storable', False))
+        if hasattr(Tmpl, 'to_weight') and 'to_weight' in data:
+            vals['to_weight'] = bool(data['to_weight'])
+        if hasattr(Tmpl, 'is_favorite') and 'is_favorite' in data:
+            vals['is_favorite'] = bool(data['is_favorite'])
+        if hasattr(Tmpl, 'tracking') and data.get('tracking'):
+            vals['tracking'] = data['tracking']
+        if hasattr(Tmpl, 'sale_delay') and 'sale_delay' in data:
+            vals['sale_delay'] = int(data['sale_delay'] or 0)
+        if hasattr(Tmpl, 'product_tag_ids') and 'product_tags' in data:
+            vals['product_tag_ids'] = [Command.set(tag_ids)]
+
+        for opt_field in (
+            'invoice_policy', 'purchase_method', 'expense_policy',
+            'public_description', 'description_picking', 'description_pickingin',
+            'description_pickingout', 'sale_line_warn', 'sale_line_warn_msg',
+            'purchase_line_warn', 'purchase_line_warn_msg',
+        ):
+            if opt_field in data and hasattr(Tmpl, opt_field):
+                val = data[opt_field]
+                if val is not False or opt_field.startswith(('public_', 'description_', 'sale_line_warn_msg', 'purchase_line_warn_msg')):
+                    vals[opt_field] = val
+
+        # Optional accounting accounts matched by code within company
+        Acc = self.env['account.account'].sudo()
+        if data.get('account_income_code') and hasattr(Tmpl, 'property_account_income_id'):
+            acc = Acc.search([('code', '=', data['account_income_code'])], limit=1)
+            if acc:
+                vals['property_account_income_id'] = acc.id
+        if data.get('account_expense_code') and hasattr(Tmpl, 'property_account_expense_id'):
+            acc = Acc.search([('code', '=', data['account_expense_code'])], limit=1)
+            if acc:
+                vals['property_account_expense_id'] = acc.id
+
         if uom:
             vals['uom_id'] = uom.id
         if uom_po:
@@ -824,7 +1039,7 @@ class CentralSyncChange(models.Model):
             vals['image_1920'] = data['image_512']
 
         if tmpl:
-            tmpl.write(vals)
+            tmpl.with_company(company).write(vals)
         else:
             tmpl = Tmpl.create(vals)
 
@@ -832,7 +1047,6 @@ class CentralSyncChange(models.Model):
         attr_lines_spec = data.get('attribute_lines') or []
         if attr_lines_spec:
             existing_by_attr = {line.attribute_id.id: line for line in tmpl.attribute_line_ids}
-            seen_attr_ids = set()
             for spec in attr_lines_spec:
                 attr = self._find_or_create_attribute(
                     spec['attr_sync_uuid'],
@@ -840,7 +1054,6 @@ class CentralSyncChange(models.Model):
                     create_variant=spec.get('create_variant', 'always'),
                     display_type=spec.get('display_type', 'radio'),
                 )
-                seen_attr_ids.add(attr.id)
                 val_ids = [
                     self._find_or_create_attribute_value(v['val_sync_uuid'], v['name'], attr).id
                     for v in spec.get('values', [])
@@ -862,8 +1075,9 @@ class CentralSyncChange(models.Model):
                 if ptav.price_extra != desired:
                     ptav.write({'price_extra': desired})
 
-        # Sync variant-level fields (sync_uuid, default_code, barcode, active, central_qty_available)
-        local_vars = tmpl.product_variant_ids.with_context(active_test=False)
+        # Sync variant-level fields (sync_uuid, SKU, barcode, cost price, weight, volume, tags, packagings, image, stock)
+        local_vars = tmpl.product_variant_ids.with_company(company).with_context(active_test=False)
+        Pack = self.env['product.packaging'].sudo()
         for vspec in (data.get('variants') or []):
             sig = vspec.get('signature') or []
             var = local_vars.filtered(lambda p: p.sync_uuid == vspec['sync_uuid'])[:1]
@@ -872,14 +1086,58 @@ class CentralSyncChange(models.Model):
                     lambda p: _variant_signature(p.product_template_attribute_value_ids) == sig
                 )[:1]
             if var:
-                var.write({
+                vvals = {
                     'sync_uuid': vspec['sync_uuid'],
                     'sync_linked': True,
                     'default_code': vspec.get('default_code') or False,
                     'barcode': vspec.get('barcode') or False,
                     'active': bool(vspec.get('active', True)),
                     'central_qty_available': float(vspec.get('qty_available', 0.0)),
-                })
+                }
+                if 'standard_price' in vspec:
+                    vvals['standard_price'] = float(vspec['standard_price'])
+                if 'weight' in vspec:
+                    vvals['weight'] = float(vspec['weight'] or 0.0)
+                if 'volume' in vspec:
+                    vvals['volume'] = float(vspec['volume'] or 0.0)
+                if 'additional_tags' in vspec and hasattr(var, 'additional_product_tag_ids'):
+                    vvals['additional_product_tag_ids'] = [
+                        Command.set(self._find_or_create_product_tags(vspec['additional_tags']))
+                    ]
+                if vspec.get('image_variant_512'):
+                    vvals['image_variant_1920'] = vspec['image_variant_512']
+
+                var.with_company(company).write(vvals)
+
+                # Sync product packagings (box/pack barcodes)
+                if 'packagings' in vspec:
+                    existing_packs = {
+                        (pk.barcode or pk.name): pk for pk in var.packaging_ids
+                    }
+                    keep_ids = set()
+                    for pspec in vspec['packagings']:
+                        pkey = pspec.get('barcode') or pspec.get('name')
+                        pvals = {
+                            'name': pspec['name'],
+                            'product_id': var.id,
+                            'qty': float(pspec.get('qty', 1.0)),
+                            'barcode': pspec.get('barcode') or False,
+                            'sequence': int(pspec.get('sequence', 1)),
+                        }
+                        if hasattr(Pack, 'sales'):
+                            pvals['sales'] = bool(pspec.get('sales', True))
+                        if hasattr(Pack, 'purchase'):
+                            pvals['purchase'] = bool(pspec.get('purchase', True))
+                        if pkey in existing_packs:
+                            existing_packs[pkey].write(pvals)
+                            keep_ids.add(existing_packs[pkey].id)
+                        else:
+                            new_pk = Pack.create(pvals)
+                            keep_ids.add(new_pk.id)
+                    to_remove = var.packaging_ids.filtered(lambda pk: pk.id not in keep_ids)
+                    if to_remove:
+                        to_remove.unlink()
+
                 var._sync_till_local_quant()
 
     @api.model

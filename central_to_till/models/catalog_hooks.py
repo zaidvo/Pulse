@@ -9,15 +9,32 @@ from .sync_change import _ensure_uuid, sync_role
 GUARDED_TEMPLATE_FIELDS = {
     'name',
     'list_price',
+    'standard_price',
     'default_code',
     'barcode',
+    'categ_id',
     'taxes_id',
+    'supplier_taxes_id',
     'pos_categ_ids',
+    'product_tag_ids',
     'available_in_pos',
     'sale_ok',
+    'purchase_ok',
+    'to_weight',
     'active',
     'type',
     'is_storable',
+    'tracking',
+    'weight',
+    'volume',
+    'sale_delay',
+    'invoice_policy',
+    'purchase_method',
+    'expense_policy',
+    'description',
+    'description_sale',
+    'description_purchase',
+    'public_description',
     'uom_id',
     'uom_po_id',
     'attribute_line_ids',
@@ -28,6 +45,10 @@ GUARDED_PRODUCT_FIELDS = {
     'barcode',
     'active',
     'lst_price',
+    'standard_price',
+    'weight',
+    'volume',
+    'additional_product_tag_ids',
 }
 
 GUARDED_CATEGORY_FIELDS = {
@@ -243,7 +264,7 @@ class ProductProductSync(models.Model):
     def write(self, vals):
         _guard_till_edit(self.env, vals, GUARDED_PRODUCT_FIELDS, 'Product Variant')
         res = super().write(vals)
-        if set(vals.keys()) - {'central_qty_available', 'sync_uuid'}:
+        if set(vals.keys()) - {'central_qty_available', 'sync_uuid', 'sync_linked'}:
             Change = self.env['central.sync.change']
             for tmpl in self.mapped('product_tmpl_id'):
                 Change._log_change(
@@ -252,6 +273,48 @@ class ProductProductSync(models.Model):
                     res_id=tmpl.id,
                     company_id=tmpl.company_id.id if tmpl.company_id else False,
                 )
+        return res
+
+
+class ProductPackagingSync(models.Model):
+    _inherit = 'product.packaging'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        records = super().create(vals_list)
+        Change = self.env['central.sync.change']
+        for tmpl in records.mapped('product_id.product_tmpl_id'):
+            Change._log_change(
+                'product.template',
+                _ensure_uuid(tmpl),
+                res_id=tmpl.id,
+                company_id=tmpl.company_id.id if tmpl.company_id else False,
+            )
+        return records
+
+    def write(self, vals):
+        res = super().write(vals)
+        Change = self.env['central.sync.change']
+        for tmpl in self.mapped('product_id.product_tmpl_id'):
+            Change._log_change(
+                'product.template',
+                _ensure_uuid(tmpl),
+                res_id=tmpl.id,
+                company_id=tmpl.company_id.id if tmpl.company_id else False,
+            )
+        return res
+
+    def unlink(self):
+        tmpls = self.mapped('product_id.product_tmpl_id')
+        res = super().unlink()
+        Change = self.env['central.sync.change']
+        for tmpl in tmpls:
+            Change._log_change(
+                'product.template',
+                _ensure_uuid(tmpl),
+                res_id=tmpl.id,
+                company_id=tmpl.company_id.id if tmpl.company_id else False,
+            )
         return res
 
 

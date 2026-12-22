@@ -109,6 +109,59 @@
         <field name="view_mode">list</field>
     </record>
 
+    <!-- Till Incoming Sync History -->
+    <record id="view_till_sync_log_list" model="ir.ui.view">
+        <field name="name">till.sync.log.list</field>
+        <field name="model">till.sync.log</field>
+        <field name="arch" type="xml">
+            <list string="Till Incoming Sync Log" create="0" edit="0">
+                <field name="create_date"/>
+                <field name="version"/>
+                <field name="model_name"/>
+                <field name="operation"/>
+                <field name="summary"/>
+                <field name="state"/>
+                <field name="error_message" optional="show"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_till_sync_log_form" model="ir.ui.view">
+        <field name="name">till.sync.log.form</field>
+        <field name="model">till.sync.log</field>
+        <field name="arch" type="xml">
+            <form string="Till Incoming Sync Record" create="0" edit="0">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="create_date"/>
+                            <field name="version"/>
+                            <field name="model_name"/>
+                            <field name="operation"/>
+                        </group>
+                        <group>
+                            <field name="record_uuid"/>
+                            <field name="state"/>
+                            <field name="summary"/>
+                        </group>
+                    </group>
+                    <group string="Error" invisible="not error_message">
+                        <field name="error_message" nolabel="1"/>
+                    </group>
+                    <group string="Raw JSON Payload">
+                        <field name="payload_json" nolabel="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_till_sync_log" model="ir.actions.act_window">
+        <field name="name">Till Incoming Sync Log</field>
+        <field name="res_model">till.sync.log</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
     <!-- Menus under Point of Sale -> Configuration -->
     <menuitem id="menu_central_to_till_root"
               name="Central → Till Sync"
@@ -146,4 +199,10 @@
               parent="menu_central_to_till_root"
               action="action_central_sync_error"
               sequence="40"/>
+
+    <menuitem id="menu_till_sync_log"
+              name="Till Incoming Sync Log"
+              parent="menu_central_to_till_root"
+              action="action_till_sync_log"
+              sequence="50"/>
 </odoo>
