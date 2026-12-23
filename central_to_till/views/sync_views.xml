@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Show catalog sync UUID on product.template form -->
+    <record id="view_product_template_central_stock_form" model="ir.ui.view">
+        <field name="name">product.template.sync.uuid.form</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_only_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='barcode']" position="after">
+                <field name="sync_uuid" readonly="1" groups="base.group_no_one"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Show catalog sync UUID on product.product form -->
+    <record id="view_product_product_central_stock_form" model="ir.ui.view">
+        <field name="name">product.product.sync.uuid.form</field>
+        <field name="model">product.product</field>
+        <field name="inherit_id" ref="product.product_normal_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='barcode']" position="after">
+                <field name="sync_uuid" readonly="1" groups="base.group_no_one"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Central Sync Changes list -->
+    <record id="view_central_sync_change_list" model="ir.ui.view">
+        <field name="name">central.sync.change.list</field>
+        <field name="model">central.sync.change</field>
+        <field name="arch" type="xml">
+            <list string="Central Sync Changes" create="0" edit="0">
+                <field name="id" string="Version"/>
+                <field name="create_date"/>
+                <field name="model_name"/>
+                <field name="operation"/>
+                <field name="record_uuid"/>
+                <field name="res_id"/>
+                <field name="company_id" optional="show"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_central_sync_change" model="ir.actions.act_window">
+        <field name="name">Central Sync Changes</field>
+        <field name="res_model">central.sync.change</field>
+        <field name="view_mode">list</field>
+    </record>
+
+    <!-- Negative Stock Alerts list -->
+    <record id="view_central_stock_alert_list" model="ir.ui.view">
+        <field name="name">central.stock.alert.list</field>
+        <field name="model">central.stock.alert</field>
+        <field name="arch" type="xml">
+            <list string="Negative Stock Alerts" create="0">
+                <field name="create_date"/>
+                <field name="product_id"/>
+                <field name="location_id"/>
+                <field name="quantity"/>
+                <field name="origin_device"/>
+                <field name="state"/>
+                <field name="note"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_central_stock_alert" model="ir.actions.act_window">
+        <field name="name">Negative Stock Alerts</field>
+        <field name="res_model">central.stock.alert</field>
+        <field name="view_mode">list</field>
+    </record>
+
+    <!-- Failed Sync Items & Retry Queue -->
+    <record id="view_central_sync_error_list" model="ir.ui.view">
+        <field name="name">central.sync.error.list</field>
+        <field name="model">central.sync.error</field>
+        <field name="arch" type="xml">
+            <list string="Failed Sync Retries" create="0" edit="0">
+                <field name="create_date"/>
+                <field name="version"/>
+                <field name="model_name"/>
+                <field name="operation"/>
+                <field name="record_uuid"/>
+                <field name="retry_count"/>
+                <field name="next_retry_at"/>
+                <field name="state"/>
+                <field name="last_error"/>
+                <button name="action_retry_now" type="object" string="Retry Now" class="btn-primary"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_central_sync_error" model="ir.actions.act_window">
+        <field name="name">Failed Sync Retries</field>
+        <field name="res_model">central.sync.error</field>
+        <field name="view_mode">list</field>
+    </record>
+
+    <!-- Till Incoming Sync History -->
+    <record id="view_till_sync_log_list" model="ir.ui.view">
+        <field name="name">till.sync.log.list</field>
+        <field name="model">till.sync.log</field>
+        <field name="arch" type="xml">
+            <list string="Till Incoming Sync Log" create="0" edit="0">
+                <field name="create_date"/>
+                <field name="version"/>
+                <field name="model_name"/>
+                <field name="operation"/>
+                <field name="summary"/>
+                <field name="state"/>
+                <field name="error_message" optional="show"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_till_sync_log_form" model="ir.ui.view">
+        <field name="name">till.sync.log.form</field>
+        <field name="model">till.sync.log</field>
+        <field name="arch" type="xml">
+            <form string="Till Incoming Sync Record" create="0" edit="0">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="create_date"/>
+                            <field name="version"/>
+                            <field name="model_name"/>
+                            <field name="operation"/>
+                        </group>
+                        <group>
+                            <field name="record_uuid"/>
+                            <field name="state"/>
+                            <field name="summary"/>
+                        </group>
+                    </group>
+                    <group string="Error" invisible="not error_message">
+                        <field name="error_message" nolabel="1"/>
+                    </group>
+                    <group string="Raw JSON Payload">
+                        <field name="payload_json" nolabel="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_till_sync_log" model="ir.actions.act_window">
+        <field name="name">Till Incoming Sync Log</field>
+        <field name="res_model">till.sync.log</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Menus under Point of Sale -> Configuration -->
+    <menuitem id="menu_central_to_till_root"
+              name="Central → Till Sync"
+              parent="point_of_sale.menu_point_config_product"
+              sequence="95"
+              groups="point_of_sale.group_pos_manager"/>
+
+    <menuitem id="menu_central_sync_change"
+              name="Sync Change Log"
+              parent="menu_central_to_till_root"
+              action="action_central_sync_change"
+              sequence="10"/>
+
+    <menuitem id="menu_central_stock_alert"
+              name="Negative Stock Alerts"
+              parent="menu_central_to_till_root"
+              action="action_central_stock_alert"
+              sequence="20"/>
+
+    <menuitem id="menu_central_sync_error"
+              name="Failed Sync Retries"
+              parent="menu_central_to_till_root"
+              action="action_central_sync_error"
+              sequence="40"/>
+
+    <menuitem id="menu_till_sync_log"
+              name="Till Incoming Sync Log"
+              parent="menu_central_to_till_root"
+              action="action_till_sync_log"
+              sequence="50"/>
+</odoo>

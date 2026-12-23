@@ -46,10 +46,12 @@ def validate_stock_times(times, line_count):
     if not isinstance(times, list):
         raise ValueError('Invalid stock transfers')
     for pick in times:
-        if (not isinstance(pick, dict) or set(pick) != {'transfer', 'moves'}
+        if (not isinstance(pick, dict) or set(pick) not in ({'transfer', 'moves'}, {'transfer', 'moves', 'scheduled'})
                 or not isinstance(pick['moves'], list)):
             raise ValueError('Invalid stock transfer')
         shift_time(pick['transfer'])
+        if 'scheduled' in pick:
+            shift_time(pick['scheduled'])
         for move in pick['moves']:
             if (not isinstance(move, dict) or set(move) != {'product_line', 'move', 'lines'}
                     or type(move['product_line']) is not int or not 0 <= move['product_line'] < line_count
@@ -62,16 +64,18 @@ def validate_stock_times(times, line_count):
 
 def validate(obj):
     expected = {'v','event','order','shift','sold_utc','currency','lines','payments','total','rounding'}
-    if isinstance(obj, dict) and obj.get('v') == 4:
+    if isinstance(obj, dict) and obj.get('v') == 6:
+        expected.add('rounding_rule')
+    if isinstance(obj, dict) and obj.get('v') in (4, 5, 6):
         expected.update({'stock_times', 'amount_return'})
-    if isinstance(obj, dict) and obj.get('v') in (3, 4) and 'pos_reference' in obj:
+    if isinstance(obj, dict) and obj.get('v') in (3, 4, 5, 6) and 'pos_reference' in obj:
         expected.add('pos_reference')
         ref = obj['pos_reference']
         if not isinstance(ref, str) or not ref.strip() or len(ref) > 256 or not ref.isprintable():
             raise ValueError('Invalid receipt number')
     if not isinstance(obj, dict) or set(obj) != expected:
         raise ValueError('Unexpected shape')
-    if obj['v'] not in (1, 2, 3, 4) or not isinstance(obj['currency'], str) or not re.fullmatch('[A-Z]{3}', obj['currency']):
+    if type(obj['v']) is not int or obj['v'] not in (1, 2, 3, 4, 5, 6) or not isinstance(obj['currency'], str) or not re.fullmatch('[A-Z]{3}', obj['currency']):
         raise ValueError('Invalid version or currency code')
     for field in ('event','order','shift'):
         if str(UUID(str(obj[field]))) != obj[field]:
@@ -86,17 +90,39 @@ def validate(obj):
         return d
     def total(key, fields):
         rows = obj[key]
-        if not isinstance(rows,list) or not 1 <= len(rows) <= 500:
+        minimum = 0 if key == 'payments' and due == 0 else 1
+        if not isinstance(rows,list) or not minimum <= len(rows) <= 500:
             raise ValueError('Invalid items')
         result = Decimal(0)
         for row in rows:
             extra = ({'barcode'} if key == 'lines' else {'kind'}) if obj['v'] >= 2 else set()
             if obj['v'] >= 3 and key == 'lines':
                 extra.update(['name', 'variant', 'options'])
-            if obj['v'] == 4 and key == 'payments':
+            if obj['v'] >= 5 and key == 'lines':
+                extra.update(['subtotal', 'tax_amount', 'taxes'])
+            if obj['v'] >= 4 and key == 'payments':
                 extra.add('paid_utc')
             if not isinstance(row, dict) or set(row) != set(fields) | extra:
                 raise ValueError('Unexpected line')
+            if 'taxes' in row:
+                number(row['subtotal'])
+                number(row['tax_amount'])
+                taxes = row['taxes']
+                if not isinstance(taxes, list) or len(taxes) > 64:
+                    raise ValueError('Invalid tax list')
+                seen = set()
+                flags = {'price_include', 'include_base_amount', 'is_base_affected'}
+                for tax in taxes:
+                    if not isinstance(tax, dict) or set(tax) != flags | {'sync_uuid', 'rate', 'amount_type', 'sequence'}:
+                        raise ValueError('Invalid tax snapshot')
+                    uid = tax['sync_uuid']
+                    if (not isinstance(uid, str) or str(UUID(uid)) != uid or uid in seen
+                            or tax['amount_type'] not in ('percent', 'fixed', 'division')
+                            or type(tax['sequence']) is not int
+                            or any(type(tax[k]) is not bool for k in flags)):
+                        raise ValueError('Invalid or duplicate tax')
+                    seen.add(uid)
+                    number(tax['rate'])
             identifiers = [row['key'], row.get('barcode', '')]
             if 'variant' in row:
                 if not isinstance(row['name'], str) or not row['name'].strip() or len(row['name']) > 512:
@@ -123,12 +149,30 @@ def validate(obj):
     due = number(obj['total'])
     lines = total('lines',['key','qty','unit','discount','amount'])
     paid = total('payments',['key','amount'])
-    if obj['v'] == 4:
+    if obj['v'] >= 4:
         validate_stock_times(obj['stock_times'], len(obj['lines']))
         if number(obj['amount_return']) < 0:
             raise ValueError('Invalid returned amount')
-    if number(obj['rounding']) != 0 or due <= 0 or abs(due-lines)>Decimal('0.01') or abs(due-paid)>Decimal('0.01'):
+    adjustment = number(obj['rounding'])
+    if obj['v'] == 6:
+        rule = obj['rounding_rule']
+        if (not isinstance(rule, dict) or set(rule) != {'step', 'method', 'cash_only'}
+                or rule['method'] not in ('HALF-UP', 'UP', 'DOWN')
+                or type(rule['cash_only']) is not bool or number(rule['step']) <= abs(adjustment)):
+            raise ValueError('Invalid rounding rule')
+        if (abs(lines + adjustment - paid) > Decimal('0.01')
+                or min(abs(due-lines), abs(due-paid)) > Decimal('0.01')):
+            raise ValueError('Rounded totals need review')
+    elif adjustment or abs(due-lines)>Decimal('0.01') or abs(due-paid)>Decimal('0.01'):
         raise ValueError('Totals need review')
+    if due < 0:
+        raise ValueError('Totals need review')
+    # A free sale cannot disguise offsetting charges, refunds or change.
+    if due == 0 and (adjustment or obj.get('amount_return', 0)
+                     or any(p['amount'] != 0 for p in obj['payments'])
+                     or any(l['amount'] != 0 or l['unit'] < 0 or not 0 <= l['discount'] <= 100
+                            for l in obj['lines'])):
+        raise ValueError('Invalid free sale')
     if any(x['qty'] <= 0 for x in obj['lines']):
         raise ValueError('Refund requires review')
     return encode(obj)

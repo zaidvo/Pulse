@@ -1,7 +1,14 @@
 {
     'name': 'POS Sync | Retail pilot',
     'description': 'Upload local retail sales to a central Odoo POS session.',
-    'version': '18.0.12.0.0',
+    'version': '18.0.17.0.0',
+    'assets': {
+        'point_of_sale._assets_pos': [
+            'pos_sync/static/src/sync_status.js',
+            'pos_sync/static/src/sync_status.xml',
+        ],
+    },
+    'post_init_hook': 'post_init_hook',
     'data': ['cron.xml'],
     'license': 'LGPL-3',
     'depends': ['point_of_sale'],
