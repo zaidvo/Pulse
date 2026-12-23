@@ -9,9 +9,10 @@ from odoo import api, fields, models, http
 from odoo.http import request
 from odoo.exceptions import UserError
 from .protocol import encode, validate, validate_opening, receipt
-from .posting import attributes, post_sale, SessionUnavailable, InvalidSale
+from .posting import attributes, post_sale, tax_snapshot, rounding_rule, SessionUnavailable, InvalidSale
 from .closing import capture_close, upload_close, receive_close, validate_close
 from .cash import capture_cash, receive_cash, upload_cash, validate_cash
+from .monitor import reason
 
 _logger = logging.getLogger(__name__)
 
@@ -75,6 +76,10 @@ class Shift(models.Model):
                                     bool(balancing_account or amount_to_balance))
         result = super()._validate_session(balancing_account, amount_to_balance, bank_payment_method_diffs)
         if closing and self.state == 'closed':
+            # Odoo may choose a different accounting day than the UTC stop time.
+            snapshot = json.loads(closing['payload'])
+            snapshot['accounting_date'] = str(self.sudo().move_id.date or fields.Date.context_today(self))
+            closing['payload'] = encode(snapshot)
             self.env['pos.sync.stage'].sudo().create(closing)
         return result
 
@@ -170,9 +175,19 @@ class Queue(models.Model):
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.4.0.0')
                 if row.kind == 'cash' and payload['v'] == 3 and info.get('cash_label') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.12.0.0')
-                if ((row.kind == 'sale' and payload['v'] == 4 or row.kind == 'cash' and payload['v'] in (2, 3))
+                if ((row.kind == 'sale' and payload['v'] >= 4 or row.kind == 'cash' and payload['v'] in (2, 3))
                         and info.get('transaction_times') is not True):
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.11.0.0')
+                if row.kind == 'sale' and payload['v'] >= 6 and info.get('cash_rounding') is not True:
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.14.0.0')
+                if row.kind == 'sale' and payload['v'] >= 5 and info.get('sale_taxes') is not True:
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.13.0.0')
+                if ('accounting_date' in payload or any('scheduled' in p for p in payload.get('stock_times', []))) and info.get('original_dates') is not True:
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.15.0.0')
+                if ((row.kind == 'sale' and payload['v'] >= 3 and payload['total'] == 0)
+                        or (row.kind == 'session_close' and payload['expected'] < 0)):
+                    if info.get('free_sales_and_negative_expected') is not True:
+                        raise UserError('Waiting for central POS Sync upgrade to 18.0.16.0.0')
                 if row.kind == 'cash':
                     if info.get('cash_move') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.8.0.0')
@@ -217,6 +232,7 @@ class Queue(models.Model):
                     raise UserError('Central session unavailable or receipt incomplete')
             except (requests.RequestException, ValueError, KeyError, UserError) as exc:
                 row.message = str(exc) if isinstance(exc, UserError) else 'Transport or response error'
+                self.env['pos.sync.activity']._record('Sales', f'Event #{row.id} · {reason(row.message)}')
                 _logger.warning('POS sync pending for queue row %s: %s', row.id, row.message)
                 break
         return sent
@@ -328,8 +344,8 @@ class Order(models.Model):
             moves = [dict(product_line=indexes.get(m.product_id.id, -1), move=stamp(m.date),
                           lines=[stamp(l.date) for l in m.move_line_ids.sorted('id')])
                      for m in pick.move_ids.sorted('id') if m.state == 'done']
-            stock_times.append(dict(transfer=stamp(pick.date_done), moves=moves))
-        obj = dict(v=4,event=previous.event if previous else str(uuid.uuid4()),order=o.uuid,shift=o.session_id.pilot_shift,
+            stock_times.append(dict(transfer=stamp(pick.date_done), scheduled=stamp(pick.scheduled_date), moves=moves))
+        obj = dict(v=5,event=previous.event if previous else str(uuid.uuid4()),order=o.uuid,shift=o.session_id.pilot_shift,
                    stock_times=stock_times, amount_return=o.amount_return,
                    sold_utc=fields.Datetime.to_string(o.date_order),currency=o.currency_id.name,
                    total=o.amount_total,rounding=0,
@@ -338,11 +354,18 @@ class Order(models.Model):
                                variant=attributes(l.product_id.product_template_attribute_value_ids),
                                options=attributes(l.attribute_value_ids),
                                qty=l.qty,unit=l.price_unit,
+                               subtotal=l.price_subtotal,
+                               tax_amount=o.currency_id.round(l.price_subtotal_incl - l.price_subtotal),
+                               taxes=[tax_snapshot(t) for t in l.with_context(active_test=False).tax_ids],
                                discount=l.discount,amount=l.price_subtotal_incl) for l in o.lines],
                    payments=[dict(key=p.payment_method_id.with_context(lang='en_US').name,
                                   kind=p.payment_method_id.type,
                                   paid_utc=stamp(p.payment_date),
-                                  amount=p.amount) for p in o.payment_ids])
+                                  amount=p.amount) for p in o.payment_ids.sorted('id')])
+        if o.config_id.cash_rounding:
+            obj.update(v=6, rounding_rule=rounding_rule(o.config_id),
+                       rounding=o.currency_id.round(sum(o.payment_ids.mapped('amount'))
+                                                   - sum(o.lines.mapped('price_subtotal_incl'))))
         if o.pos_reference:
             obj['pos_reference'] = o.pos_reference
         try:
@@ -352,11 +375,12 @@ class Order(models.Model):
             state = 'review'
         if previous:
             old = json.loads(previous.payload)
-            base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options')}
+            base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options','subtotal','tax_amount','taxes')}
                                          for line in obj['lines']])
             base.pop('pos_reference', None)
             base.pop('stock_times')
             base.pop('amount_return')
+            base.pop('rounding_rule', None)
             payments = obj['payments']
             base['payments'] = [{k: v for k, v in p.items() if k != 'paid_utc'} for p in payments]
             # Odoo can return persisted split payments in a different order.
@@ -452,7 +476,8 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'pos_reference':True,'session_open':True,
+        return request.make_json_response({'protocol':3,'free_sales_and_negative_expected':True,
+                                          'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items
         ]},headers=[('Cache-Control','no-store')])

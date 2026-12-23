@@ -1,19 +1,9 @@
 """Company-scoped POS tax definitions and product tax references."""
-import uuid
-
 from odoo import api, fields, models
+from odoo.addons.pos_sync.tax_identity import initialize_taxes
 from odoo.exceptions import UserError
 
 from .sync_change import _checked_uuid, _ensure_uuid
-
-
-def initialize_taxes(cr):
-    # An older Central and its restored copy can upgrade independently.
-    # Only pre-addon rows use the original, immutable creation metadata.
-    cr.execute("SELECT id, create_date, company_id FROM account_tax WHERE sync_uuid IS NULL")
-    for ident, created, company in cr.fetchall():
-        key = uuid.uuid5(uuid.NAMESPACE_URL, f'central_to_till/account.tax/{company}/{ident}/{created}')
-        cr.execute("UPDATE account_tax SET sync_uuid = %s WHERE id = %s", (str(key), ident))
 
 
 TAX_FIELDS = ('name', 'type_tax_use', 'amount', 'amount_type', 'sequence', 'active',
@@ -24,11 +14,6 @@ TAX_FIELDS = ('name', 'type_tax_use', 'amount', 'amount_type', 'sequence', 'acti
 class TaxSync(models.Model):
     _inherit = 'account.tax'
 
-    sync_uuid = fields.Char(copy=False, readonly=True, index=True)
-    _sql_constraints = [
-        ('central_tax_uuid_unique', 'unique(sync_uuid)', 'Tax UUID must be unique.'),
-    ]
-
     def _log_tax(self, operation='upsert'):
         for tax in self:
             self.env['central.sync.change']._log_change(
@@ -37,8 +22,6 @@ class TaxSync(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        for vals in vals_list:
-            vals.setdefault('sync_uuid', str(uuid.uuid4()))
         taxes = super().create(vals_list)
         taxes._log_tax()
         return taxes
@@ -125,7 +108,12 @@ class TaxCatalog(models.Model):
         if tax:
             if self._serialize_tax(tax)['lines'] != spec['lines']:
                 raise UserError('Tax distribution differs for %s. Check the accounting setup.' % spec['name'])
-            tax.write(vals)
+            # Odoo blocks writing calculation fields used in open POS sessions,
+            # even when their values are unchanged (e.g. an archive-only edit).
+            changes = {k: v for k, v in vals.items()
+                       if (tax[k].id if k in ('country_id', 'tax_group_id') else tax[k]) != v}
+            if changes:
+                tax.write(changes)
         else:
             vals.update(self._tax_lines(spec, company, country))
             tax = Tax.create(dict(vals, sync_uuid=key, company_id=company.id))

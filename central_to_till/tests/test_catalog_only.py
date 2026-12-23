@@ -36,6 +36,55 @@ class TestCatalogOnly(TransactionCase):
             count = self.changes._pull_once()
             return count, [call.kwargs['params']['since'] for call in get.call_args_list]
 
+    def test_catalog_status_and_sanitized_history(self):
+        with patch.dict(os.environ, POS_SYNC_ROLE='till', POS_SYNC_CONFIG=str(self.config.id)):
+            def status():
+                return self.config.till_sync_status(True)['catalog']
+            self._poll([], status=401)
+            self.assertIn('API key', status()['hint'])
+            self._poll([dict(changes=[], has_more=True)] * 5)
+            self.assertEqual(status()['label'], 'Updating')
+            self._poll([dict(changes=[], has_more=False)])
+            self.assertEqual(status()['label'], 'Current')
+            item = dict(model='product.template', version=33, sync_uuid=str(uuid4()),
+                        operation='upsert', data=dict(name='Tea', standard_price=98765))
+            self.env['till.sync.log']._log_received(item, 'failed', 'SKU: private detail')
+            errors = self.env['central.sync.error']
+            errors._record_failure(item, 'SKU: private detail')
+            self.assertEqual(status()['label'], 'Retrying')
+            for _ in range(4):
+                errors._record_failure(item, 'SKU: private detail')
+            result = status()
+            self.assertEqual(result['label'], 'Failed')
+            self.assertEqual(result['count'], 1)
+            self.assertIn('Tea', str(result))
+            self.assertNotIn('98765', str(result))
+            self.assertNotIn('private detail', str(result))
+
+    def test_banner_revision_only_advances_for_applied_changes(self):
+        cfg = self.config
+        self.assertEqual(cfg.till_catalog_revision, 0)
+        with patch.dict(os.environ, POS_SYNC_ROLE='till', POS_SYNC_CONFIG=str(cfg.id)):
+            cfg.invalidate_recordset(['till_catalog_revision'])
+            baseline = cfg.till_catalog_revision
+            self.assertGreater(baseline, 0)
+            page = dict(changes=[], latest_version=501, has_more=False)
+            with patch.object(type(cfg), '_notify') as notify:
+                self._poll([page])
+                notify.assert_not_called()
+                item = dict(model='product.tag', operation='upsert', version=502,
+                            sync_uuid=str(uuid4()), data={})
+                page.update(changes=[item], latest_version=502)
+                with self.assertLogs('odoo.addons.central_to_till.models.sync_change', level='ERROR'):
+                    self.assertEqual(self._poll([page])[0], 0)
+                notify.assert_not_called()
+                cfg.invalidate_recordset(['till_catalog_revision'])
+                self.assertEqual(cfg.till_catalog_revision, baseline)
+                item['data'] = dict(name='Banner test', color='#123456', sequence=1)
+                self.assertEqual(self._poll([page])[0], 1)
+                self.assertGreater(cfg.till_catalog_revision, baseline)
+                notify.assert_called_once_with('TILL_CATALOG_UPDATED', {'revision': cfg.till_catalog_revision})
+
     def test_restored_snapshot_and_gap(self):
         icp = self.env['ir.config_parameter'].sudo()
         key = 'central_to_till.last_version'

@@ -9,12 +9,14 @@ import uuid
 import requests
 from odoo import Command, api, fields, models
 from odoo.exceptions import UserError
+from odoo.addons.pos_sync.monitor import reason
 
 _logger = logging.getLogger(__name__)
 
 # Exponential retry backoff in minutes: 1m -> 2m -> 5m -> 15m -> 30m
 RETRY_BACKOFF_MINUTES = (1, 2, 5, 15, 30)
 MAX_RETRIES = len(RETRY_BACKOFF_MINUTES)
+PULL_IN_PROGRESS = 'Catalog download still in progress.'
 
 # Dependency order for applying changes on Till
 MODEL_ORDER = {
@@ -75,6 +77,78 @@ class CentralStockAlert(models.Model):
         required=True,
     )
     note = fields.Char()
+
+
+class CatalogPosConfig(models.Model):
+    _inherit = 'pos.config'
+
+    till_catalog_revision = fields.Integer(compute='_compute_till_catalog_revision')
+
+    def _till_channels(self, details):
+        channels = super()._till_channels(details)
+        history = self.env['pos.sync.activity'].sudo()
+        domain = [('config_id', '=', self.id), ('channel', '=', 'Catalog')]
+        check = history.search(domain, limit=1)
+        last = history.search(domain + [('successful', '=', True)], limit=1)
+        errors = self.env['central.sync.error'].sudo()
+        unresolved = [('state', 'in', ('pending', 'failed'))]
+        count = errors.search_count(unresolved)
+        label, tone, hint = 'Current', 'success', 'The last catalog check completed.'
+        if not check:
+            label, tone, hint = 'Waiting', 'secondary', 'No catalog check recorded yet.'
+        elif check.detail == PULL_IN_PROGRESS:
+            label, tone, hint = 'Updating', 'warning', check.detail
+        elif not check.successful:
+            label, tone, hint = 'Check failed', 'danger', check.detail
+        elif check.write_date < fields.Datetime.now() - timedelta(minutes=5):
+            label, tone, hint = 'Delayed', 'warning', 'No recent catalog check. Ask a manager to check the pull job.'
+        if count:
+            failure = errors.search([('state', '=', 'failed')], limit=1)
+            issue = failure or errors.search(unresolved, limit=1)
+            label, tone = ('Failed', 'danger') if failure else ('Retrying', 'warning')
+            if check and not check.successful and check.detail != PULL_IN_PROGRESS:
+                tone = 'danger'
+            hint = f'Change #{issue.version} · {reason(issue.last_error)} ' + (
+                'Manager retry required.' if failure else 'Will retry automatically.')
+            if check and not check.successful:
+                hint += ' ' + check.detail
+        logs = []
+        if details:
+            logs.extend((r.write_date, r.detail) for r in history.search(domain, limit=8))
+            for row in self.env['till.sync.log'].sudo().search([], limit=20):
+                # Summary also contains product costs. Only expose the item name.
+                title = row.model_name
+                try:
+                    name = json.loads(row.payload_json or '{}').get('data', {}).get('name')
+                    if isinstance(name, str) and name:
+                        title = name[:80]
+                except (ValueError, AttributeError):
+                    pass
+                outcome = 'Applied' if row.state == 'applied' else 'Failed. ' + reason(row.error_message)
+                logs.append((row.create_date, f'Change #{row.version} · {title} · {outcome}'))
+        channels['catalog'] = dict(label=label, tone=tone, hint=hint, count=count,
+                                   last=last.write_date, logs=sorted(logs, reverse=True)[:20])
+        return channels
+
+    def _compute_till_catalog_revision(self):
+        # Read in the same transaction as the POS catalog. A successful retry
+        # can have an older Central version, so use the local applied log ID.
+        target = os.getenv('POS_SYNC_CONFIG') if sync_role() == 'till' else None
+        for config in self:
+            config.till_catalog_revision = 0
+            if str(config.id) == target:
+                last = self.env['till.sync.log'].sudo().search(
+                    [('state', '=', 'applied')], order='id desc', limit=1)
+                config.till_catalog_revision = (last.id or 0) + 1
+
+    @api.model
+    def _notify_till_catalog(self):
+        target = os.getenv('POS_SYNC_CONFIG')
+        if sync_role() == 'till' and target:
+            config = self.sudo().browse(int(target)).exists()
+            if config:
+                config.invalidate_recordset(['till_catalog_revision'])
+                config._notify('TILL_CATALOG_UPDATED', {'revision': config.till_catalog_revision})
 
 
 class TillSyncLog(models.Model):
@@ -219,6 +293,8 @@ class CentralSyncError(models.Model):
                 resolved += 1
             else:
                 failed += 1
+        if resolved:
+            self.env['pos.config']._notify_till_catalog()
         return {
             'type': 'ir.actions.client',
             'tag': 'display_notification',
@@ -627,6 +703,8 @@ class CentralSyncChange(models.Model):
             if err._attempt_apply():
                 applied_total += 1
 
+        poll_message = PULL_IN_PROGRESS
+        complete = False
         for _ in range(5):
             if time.monotonic() - start > 30:
                 break
@@ -643,17 +721,21 @@ class CentralSyncChange(models.Model):
                     if res.status_code == 200:
                         payload = res.json()
                         break
+                    poll_message = reason('Sync HTTP %s' % res.status_code)
                     _logger.warning('Central->Till pull HTTP %s (attempt %s): %s',
                                     res.status_code, attempt + 1, res.text[:200])
                     if res.status_code < 500:
                         break
                 except (requests.RequestException, ValueError) as exc:
+                    poll_message = reason('Transport or response error')
                     _logger.warning('Central->Till pull transport error (attempt %s): %s',
                                     attempt + 1, exc)
                 if attempt == 0:
                     time.sleep(1)
 
-            if payload is None:
+            if not isinstance(payload, dict) or not isinstance(payload.get('changes'), list):
+                if payload is not None or poll_message == PULL_IN_PROGRESS:
+                    poll_message = reason('Transport or response error')
                 break
 
             changes = payload.get('changes', [])
@@ -691,8 +773,13 @@ class CentralSyncChange(models.Model):
                 icp.set_param(checkpoint, str(since))
 
             if not payload.get('has_more'):
+                complete = True
+                poll_message = 'Catalog checked with central.'
                 break
 
+        self.env['pos.sync.activity']._record('Catalog', poll_message, complete)
+        if applied_total:
+            self.env['pos.config']._notify_till_catalog()
         return applied_total
 
     @api.model

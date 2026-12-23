@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('pos-topheader')]" position="after">
+            <div t-if="catalogNotice.pending" role="status"
+                 class="d-flex align-items-center justify-content-between gap-2 px-3 py-2 bg-warning-subtle text-dark border-bottom">
+                <div>
+                    <strong>Product updates available.</strong>
+                    <span t-if="catalogNotice.error"> Cannot reach local Odoo. Try again when connected.</span>
+                    <span t-elif="catalogRefreshBlocked"> Finish open orders and return to the product screen to refresh.</span>
+                    <span t-else=""> Refresh to load the latest products and prices.</span>
+                </div>
+                <button class="btn btn-dark text-nowrap" t-on-click="refreshTillCatalog"
+                        t-att-disabled="catalogRefreshBlocked || catalogNotice.busy">Refresh POS</button>
+            </div>
+        </xpath>
+    </t>
+</templates>

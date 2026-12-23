@@ -5,13 +5,58 @@ import math
 import re
 import uuid
 from collections import defaultdict
+from contextvars import ContextVar
+from datetime import date
 
-from odoo import fields
+from odoo import api, fields, models
 from odoo.exceptions import UserError
 
 from .posting import InvalidSale, match_payment, restore_stock_times
 from .protocol import encode, shift_time
 from .cash import cash_signature, verified_cash
+
+
+# Scoped to a single receiver transaction. RPC callers cannot set this via context.
+_closing = ContextVar('pos_sync_closing', default=None)
+
+
+def _posting_day(env, session_id):
+    scope = _closing.get()
+    if scope and scope[:2] == (env.cr, session_id):
+        return scope[2]
+
+
+class DatedSession(models.Model):
+    _inherit = 'pos.session'
+
+    def _accumulate_amounts(self, data):
+        # Native Odoo has just created the draft, before adding any move lines.
+        day = _posting_day(self.env, self.id)
+        if day and self.move_id.date != day:
+            if self.move_id.state != 'draft':
+                raise InvalidSale('Expected a draft session journal')
+            self.move_id.date = day
+        return super()._accumulate_amounts(data)
+
+    def _create_bank_payment_moves(self, data):
+        day = _posting_day(self.env, self.id)
+        session = self.with_context(default_date=day) if day else self
+        return super(DatedSession, session)._create_bank_payment_moves(data)
+
+
+class DatedStatement(models.Model):
+    _inherit = 'account.bank.statement.line'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        # Cash sales and counting differences post during create. Earlier
+        # cash-in/out events keep their independent business dates.
+        if _closing.get():
+            for vals in vals_list:
+                day = _posting_day(self.env, vals.get('pos_session_id'))
+                if day:
+                    vals['date'] = day
+        return super().create(vals_list)
 
 
 def _orders(session):
@@ -39,6 +84,11 @@ def validate_close(obj):
         keys.add('cash_signature')
         if not re.fullmatch('[0-9a-f]{64}', obj['cash_signature']):
             raise ValueError('Invalid cash signature')
+    if isinstance(obj, dict) and 'accounting_date' in obj:
+        keys.add('accounting_date')
+        day = obj['accounting_date']
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            raise ValueError('Invalid accounting date')
     if not isinstance(obj, dict) or set(obj) != keys or obj['v'] != 1:
         raise ValueError('Invalid closing payload')
     for key in ('event', 'shift'):
@@ -51,7 +101,11 @@ def validate_close(obj):
             or not isinstance(obj['notes'], str) or '\x00' in obj['notes']
             or not isinstance(obj['payments'], list) or len(obj['payments']) > 256):
         raise ValueError('Invalid closing details')
-    amounts = [obj[k] for k in ('opening', 'expected', 'counted')]
+    # Expected cash is computed from movements. Physical counts stay nonnegative.
+    expected = obj['expected']
+    if type(expected) not in (int, float) or not -10**10 <= expected <= 10**10:
+        raise ValueError('Invalid expected cash')
+    amounts = [obj['opening'], obj['counted']]
     for p in obj['payments']:
         if (not isinstance(p, dict) or set(p) != {'key', 'kind', 'amount'}
                 or not isinstance(p['key'], str) or not p['key'].strip()
@@ -194,12 +248,32 @@ def receive_close(queue, device, obj, payload):
             session.update_closing_control_state_session(obj['notes'])
             session.invalidate_recordset()
             prior_pickings = session.picking_ids
-            result = session.close_session_from_ui()
+            # Old tills did not transmit their journal date. Approximate it
+            # from the closing instant in the company's timezone.
+            day = (date.fromisoformat(obj['accounting_date']) if 'accounting_date' in obj else
+                   fields.Date.context_today(session.with_context(
+                       tz=session.company_id.partner_id.tz or session.env.user.tz or 'UTC'), timestamp=closed_at))
+            if obj['orders'] and session.company_id._get_violated_lock_dates(
+                    day, bool(session.order_ids.lines.tax_ids), session.config_id.journal_id):
+                raise InvalidSale('Accounting period locked for %s' % day)
+            previous_lines = session.statement_line_ids
+            token = _closing.set((session.env.cr, session.id, day))
+            try:
+                result = session.close_session_from_ui()
+            finally:
+                _closing.reset(token)
             if not result.get('successful') or session.state != 'closed':
                 raise InvalidSale('Odoo requires manual session review')
             if (session.move_id and session.move_id.state != 'posted') or (
                     obj['orders'] and not session.move_id):
                 raise InvalidSale('Missing posted session journal entry')
+            session.invalidate_recordset(['statement_line_ids', 'bank_payment_ids'])
+            cash = session.statement_line_ids - previous_lines
+            bank = session.bank_payment_ids
+            moves = session.move_id | cash.move_id | bank.move_id
+            if (any(m.date != day for m in moves) or any(p.date != day for p in bank)
+                    or any(line.date != day for line in cash)):
+                raise InvalidSale('Odoo changed the original accounting date %s' % day)
             # Native closing uses stop_at for currency conversions. Finish posting first.
             if timed or closed_at >= session.start_at:
                 session.stop_at = closed_at

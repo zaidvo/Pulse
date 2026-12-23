@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('pos-topheader')]" position="after">
+            <div t-if="tillStatus.data.sales or tillStatus.error"
+                 class="d-flex align-items-center flex-wrap gap-2 px-2 py-1 bg-white border-bottom">
+                <span t-if="tillStatus.error" class="text-danger small" role="status">Sync status unavailable. Check local Odoo.</span>
+                <t t-else="" t-foreach="Object.keys(tillStatus.data)" t-as="key" t-key="key">
+                    <t t-set="item" t-value="tillStatus.data[key]"/>
+                    <button class="btn btn-sm rounded-pill px-3" t-att-class="'btn-outline-' + item.tone"
+                            t-att-title="item.hint" t-on-click="() => this.openSyncDetails(key)">
+                        <span t-esc="key === 'sales' ? '↑ Sales' : '↓ Catalog'"/> · <strong t-esc="item.label"/>
+                        <span t-if="item.count" class="ms-1" t-esc="item.count"/>
+                        <i class="fa fa-angle-right ms-2"/>
+                    </button>
+                </t>
+            </div>
+        </xpath>
+    </t>
+    <t t-name="pos_sync.Details">
+        <Dialog title="props.channel === 'sales' ? 'Sales uploads' : 'Catalog downloads'" size="'md'">
+            <div t-if="state.error" role="alert" class="alert alert-warning">Cannot read local status. Check the connection to this till.</div>
+            <t t-elif="state.data">
+                <t t-set="data" t-value="state.data"/>
+                <div t-att-class="'alert alert-' + data.tone">
+                    <strong t-esc="data.label"/>
+                    <span t-if="data.count"> · <t t-esc="data.count"/> unresolved</span>
+                    <div class="mt-1" t-esc="data.hint"/>
+                </div>
+                <div class="mb-2">
+                    <span t-esc="props.channel === 'sales' ? 'Last confirmed upload' : 'Last successful catalog check'"/>
+                    <strong class="d-block" t-esc="data.last ? time(data.last) : 'None recorded'"/>
+                </div>
+                <button class="btn btn-link px-0" t-att-aria-expanded="state.more"
+                        t-on-click="() => state.more = !state.more">
+                    <t t-esc="state.more ? 'Hide activity' : 'See more · Recent activity'"/>
+                </button>
+                <div t-if="state.more" class="overflow-auto" style="max-height: 40vh">
+                    <div t-if="!data.logs.length" class="text-muted">No activity recorded yet.</div>
+                    <div t-foreach="data.logs" t-as="entry" t-key="entry_index" class="border-top py-2">
+                        <small class="text-muted" t-esc="time(entry[0])"/>
+                        <div class="text-break" t-esc="entry[1]"/>
+                    </div>
+                </div>
+            </t>
+            <span t-else="">Checking local status…</span>
+            <t t-set-slot="footer">
+                <button class="btn btn-primary" t-on-click="props.close">Close</button>
+                <button class="btn btn-secondary" t-on-click="refresh" t-att-disabled="state.busy">Refresh status</button>
+            </t>
+        </Dialog>
+    </t>
+</templates>
