@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
+        <xpath expr="//SelectPartnerButton" position="attributes">
+            <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
+        </xpath>
+        <xpath expr="//button[hasclass('more-btn')]" position="attributes">
+            <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
+        </xpath>
+    </t>
+    <t t-inherit="point_of_sale.ActionpadWidget" t-inherit-mode="extension">
+        <xpath expr="//SelectPartnerButton" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+        <xpath expr="//button[hasclass('mobile-more-button')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+    </t>
+    <t t-inherit="point_of_sale.PaymentScreenButtons" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('partner-button')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+    </t>
+</templates>
