@@ -43,5 +43,18 @@
         <xpath expr="//button[hasclass('partner-button')]" position="attributes">
             <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
         </xpath>
+        <!-- An invoice needs a customer, which tills cannot select. -->
+        <xpath expr="//button[hasclass('js_invoice')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+        <!-- Optional name and phone stored on the order, on every register. -->
+        <xpath expr="//button[hasclass('js_invoice')]" position="after">
+            <button class="button customer-info-button btn btn-light btn-lg w-100 w-md-50 lh-lg text-truncate"
+                    t-att-class="{ 'highlight text-action': currentOrder.contact_name or currentOrder.contact_phone }"
+                    t-on-click="() => this.editCustomerInfo()">
+                <i class="fa fa-address-card-o me-2" role="img" aria-hidden="true"/>
+                <span class="customer-info-label" t-esc="customerInfoLabel"/>
+            </button>
+        </xpath>
     </t>
 </templates>

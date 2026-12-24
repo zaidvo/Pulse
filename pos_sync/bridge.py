@@ -8,7 +8,7 @@ import requests
 from odoo import api, fields, models, http
 from odoo.http import request
 from odoo.exceptions import UserError
-from .protocol import encode, validate, validate_opening, receipt
+from .protocol import CONTACT_FIELDS, contact_values, encode, validate, validate_opening, receipt
 from .posting import attributes, post_sale, tax_snapshot, rounding_rule, SessionUnavailable, InvalidSale
 from .closing import capture_close, upload_close, receive_close, validate_close
 from .cash import capture_cash, receive_cash, upload_cash, validate_cash
@@ -382,6 +382,8 @@ class Order(models.Model):
                                                    - sum(o.lines.mapped('price_subtotal_incl'))))
         if o.pos_reference:
             obj['pos_reference'] = o.pos_reference
+        # Optional Customer Info (pos_cashier_restrictions), only when filled.
+        obj.update(contact_values(o, o._fields))
         try:
             validate(obj)
             state = 'review' if o._sync_unsupported() or len(encode(obj)) > 262144 else 'pending'
@@ -392,6 +394,8 @@ class Order(models.Model):
             base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options','subtotal','tax_amount','taxes','global_discount')}
                                          for line in obj['lines']])
             base.pop('pos_reference', None)
+            for key in CONTACT_FIELDS:
+                base.pop(key, None)
             base.pop('stock_times')
             base.pop('amount_return')
             base.pop('rounding_rule', None)

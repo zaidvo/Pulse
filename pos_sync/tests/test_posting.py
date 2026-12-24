@@ -1195,3 +1195,72 @@ class TestPosting(TestPoSCommon):
         ok = Mock(status_code=200, json=lambda: dict(status='posted', event=row.event, order_id=31))
         self.assertEqual(self._upload([new, ok]), 1)
         self.assertEqual(row.state, 'sent')
+
+    # Customer Info (pos_cashier_restrictions): optional name and phone typed at
+    # the till. Skipped when that add-on is not installed.
+
+    def _enable_customer_info(self):
+        if 'contact_name' not in self.env['pos.order']._fields:
+            self.skipTest('Customer Info (pos_cashier_restrictions) is not installed')
+        self.close_empty()
+        self.assertEqual(self.queue._receive_opening(self.device, self.opening())['status'], 'opened')
+        self.pos_session = self.config.current_session_id
+
+    def _contact_checkout(self, **contact):
+        """Sell one tea on the till with the given Customer Info and return the queued payload."""
+        with self.env.cr.savepoint() as checkout:
+            orders = self.env['pos.order']
+            order_id = orders._process_order(dict(
+                name='Contact test', uuid=str(uuid4()), date_order=self.sale['sold_utc'],
+                session_id=self.pos_session.id, user_id=self.env.uid, state='paid',
+                company_id=self.config.company_id.id, pricelist_id=self.config.pricelist_id.id,
+                amount_total=150, amount_tax=0, amount_paid=150, amount_return=0, to_invoice=False,
+                lines=[(0, 0, dict(product_id=self.tea.id, qty=1, price_unit=150, tax_ids=[(6, 0, [])],
+                                   price_subtotal=150, price_subtotal_incl=150))],
+                payment_ids=[(0, 0, dict(payment_method_id=self.cash_pm1.id, amount=150,
+                                         payment_date=self.sale['sold_utc']))],
+                **contact), False)
+            order = orders.browse(order_id)
+            self.assertEqual((order.contact_name, order.contact_phone),
+                             (contact.get('contact_name', False), contact.get('contact_phone', False)))
+            row = order._queue_sale()
+            self.assertEqual(row.state, 'pending', row.message)
+            sale = json.loads(row.payload)
+            checkout.rollback()
+        validate(sale)
+        return dict(sale, shift=self.pos_session.sync_source_shift)
+
+    def test_customer_info_syncs_when_filled(self):
+        self._enable_customer_info()
+        for contact in (dict(contact_name='Ali Khan', contact_phone='03001234567'),
+                        dict(contact_name='Ali Khan'),
+                        dict(contact_phone='03001234567'),
+                        dict(),
+                        dict(contact_name='   ', contact_phone='')):
+            with self.subTest(contact=contact):
+                sale = self._contact_checkout(**contact)
+                sent = {k: v.strip() for k, v in contact.items() if v.strip()}
+                self.assertEqual({k: sale[k] for k in ('contact_name', 'contact_phone') if k in sale}, sent)
+                self.sale = sale
+                result = self.receive()
+                self.assertEqual(result['status'], 'posted', result)
+                self.assertEqual(self.receive()['status'], 'duplicate')
+                order = self.env['pos.order'].browse(result['order_id'])
+                self.assertEqual((order.contact_name, order.contact_phone),
+                                 (sent.get('contact_name', False), sent.get('contact_phone', False)))
+
+    def test_customer_info_never_rejects_a_sale(self):
+        self._enable_customer_info()
+        sale = self._contact_checkout()
+        for contact, stored in (
+                (dict(contact_name=' A name that is far too long ', contact_phone='0300-123 4567 89'),
+                 ('A name that is far t', '0300-123 45')),
+                (dict(contact_name=123, contact_phone=None), (False, False)),
+                (dict(contact_name='', contact_phone='   '), (False, False))):
+            with self.subTest(contact=contact):
+                self.sale = dict(sale, event=str(uuid4()), order=str(uuid4()), **contact)
+                validate(self.sale)
+                result = self.receive()
+                self.assertEqual(result['status'], 'posted', result)
+                order = self.env['pos.order'].browse(result['order_id'])
+                self.assertEqual((order.contact_name, order.contact_phone), stored)

@@ -6,6 +6,23 @@ from uuid import UUID
 from decimal import Decimal
 
 
+# Customer Info on an order and the most characters each may keep.
+CONTACT_FIELDS = {'contact_name': 20, 'contact_phone': 11}
+
+
+def contact_values(values, fields):
+    """Customer Info worth storing: trimmed non-empty text, cut to its limit.
+
+    values is a payload or an order, fields the names the target model has.
+    """
+    result = {}
+    for key, limit in CONTACT_FIELDS.items():
+        value = values[key] if key in fields and key in values else None
+        if isinstance(value, str) and value.strip():
+            result[key] = value.strip()[:limit]
+    return result
+
+
 def encode(obj):
     return json.dumps(obj, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
@@ -73,6 +90,10 @@ def validate(obj):
         ref = obj['pos_reference']
         if not isinstance(ref, str) or not ref.strip() or len(ref) > 256 or not ref.isprintable():
             raise ValueError('Invalid receipt number')
+    # Optional Customer Info typed at the till. Never a reason to refuse a
+    # sale: central keeps any text it gets, cut to the screen's limits.
+    if isinstance(obj, dict):
+        expected.update(k for k in CONTACT_FIELDS if k in obj)
     if not isinstance(obj, dict) or set(obj) != expected:
         raise ValueError('Unexpected shape')
     if type(obj['v']) is not int or obj['v'] not in (1, 2, 3, 4, 5, 6) or not isinstance(obj['currency'], str) or not re.fullmatch('[A-Z]{3}', obj['currency']):
@@ -174,8 +195,10 @@ def validate(obj):
     def flagged(line):
         return line.get('global_discount') is True
     discounts = [l for l in obj['lines'] if flagged(l)]
-    # Odoo adds one discount line per tax group, always qty 1 at a negative
-    # price, and only when the order has something to discount.
+    # Odoo adds one discount line per tax group at qty 1 and a negative price,
+    # and only when the order has something to discount. Any positive qty is
+    # accepted here: the till screen locks the line, and central recomputes
+    # every total, so qty 2 at half the price posts the same amounts.
     if discounts and (len(discounts) == len(obj['lines']) or any(
             l['qty'] <= 0 or l['unit'] >= 0 or l['discount'] != 0 or l['amount'] > 0
             for l in discounts)):

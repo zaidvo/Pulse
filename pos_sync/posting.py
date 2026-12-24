@@ -1,5 +1,6 @@
 """Import one authenticated retail sale inside the receiver's transaction."""
 from odoo import Command, models
+from .protocol import contact_values
 
 
 _RESTORE_SCHEDULE = object()
@@ -265,6 +266,9 @@ def post_sale(env, device, sale):
         amount_paid=paid, amount_return=0,
     ), False)
     order = orders.browse(order_id)
+    contact = contact_values(sale, order._fields)
+    if contact:
+        order.write(contact)
     if returned:
         order.amount_return = returned
     restore_stock_times(order.picking_ids, sale['sold_utc'], sale.get('stock_times'), products)

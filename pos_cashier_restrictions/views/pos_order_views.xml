@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_pos_order_tree_customer_info" model="ir.ui.view">
+        <field name="name">pos.order.list.customer.info</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_order_tree"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="contact_name" optional="show" readonly="1"/>
+                <field name="contact_phone" optional="show" readonly="1"/>
+            </xpath>
+        </field>
+    </record>
+    <record id="view_pos_order_form_customer_info" model="ir.ui.view">
+        <field name="name">pos.order.form.customer.info</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_pos_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@name='order_fields']/field[@name='partner_id']" position="after">
+                <field name="contact_name" readonly="1"/>
+                <field name="contact_phone" readonly="1"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>
