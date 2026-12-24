@@ -37,6 +37,18 @@ class TestPosting(TestPoSCommon):
             payments=[dict(key=self.cash_pm1.name, amount=150)],
         )
 
+    def test_receipt_code_scoped_to_assigned_till(self):
+        for role, config, expected in (
+            ('till', self.config.id, f'POS{self.config.id:02d}'),
+            ('central', self.config.id, False),
+            ('till', -1, False),
+            ('till', '', False),
+            ('till', 'invalid', False),
+        ):
+            with patch.dict(os.environ, POS_SYNC_ROLE=role, POS_SYNC_CONFIG=str(config)):
+                self.config.invalidate_recordset(['sync_receipt_code'])
+                self.assertEqual(self.config.sync_receipt_code, expected)
+
     def receive(self):
         return self.queue._receive(self.device, self.sale, encode(self.sale))
 
@@ -341,6 +353,71 @@ class TestPosting(TestPoSCommon):
         self.assertFalse(self.queue.search([('event', '=', data['event'])]))
         self.assertEqual(self.send_close(data)['status'], 'closed')
         self.assertEqual(session.cash_register_difference, -2)
+
+    def test_manual_refund_tax_and_payment_sign(self):
+        tax = self.env['account.tax'].create(dict(
+            name='Manual return VAT', amount=15, price_include_override='tax_excluded'))
+        line = self._offline_tax_sale(tax)
+        line.update(qty=-1, unit=25, subtotal=-25, tax_amount=-3.75, amount=-28.75)
+        self.sale.update(total=-28.75)
+        payment = self.sale['payments'][0]
+        payment['amount'] = -28.75
+        with self.assertRaises(ValueError):
+            validate(dict(self.sale, payments=[dict(payment, amount=1), dict(payment, amount=-29.75)]))
+        validate(self.sale)
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, order.amount_tax), (-28.75, -3.75))
+        self.assertEqual(order.payment_ids.amount, -28.75)
+        self.assertFalse(order.payment_ids.is_change)
+        self.assertFalse(order.lines.refunded_orderline_id)
+
+    def test_manual_refund_stock_duplicate_and_negative_method_close(self):
+        self._offline_tax_sale(total=100)
+        self.close_empty()
+        line = self.sale['lines'][0]
+        line.update(qty=-1, subtotal=-100, amount=-100)
+        self.sale['total'] = -100
+        for method in (self.cash_pm1, self.bank_pm1):
+            with self.subTest(method=method.name), self.env.cr.savepoint() as case:
+                self.sale['payments'][0].update(key=method.name, kind=method.type, amount=-100)
+                validate(self.sale)
+                for bad in (dict(amount_return=100), dict(lines=[dict(line, unit=-100, qty=1)]),
+                            dict(lines=[dict(line, qty=0)])):
+                    with self.assertRaises(ValueError):
+                        validate(dict(self.sale, **bad))
+                opening = dict(self.opening(), cash=200)
+                self.assertEqual(self.queue._receive_opening(self.device, opening)['status'], 'opened')
+                session = self.config.current_session_id
+                with self.env.cr.savepoint() as till:
+                    self.assertEqual(self.receive()['status'], 'posted')
+                    order = session.order_ids
+                    self.queue.search([('order_id', '=', order.id)]).unlink()
+                    row = order._queue_sale()
+                    self.assertEqual(row.state, 'pending', row.message)
+                    snapshot = json.loads(row.payload)
+                    till.rollback()
+                snapshot['shift'] = opening['shift']
+                snapshot['event'] = self.sale['event']
+                self.sale = snapshot
+                validate(snapshot)
+                result = self.receive()
+                self.assertEqual(result['status'], 'posted', result)
+                self.assertEqual(self.receive()['status'], 'duplicate')
+                order = session.order_ids
+                self.assertEqual(order.amount_paid, -100)
+                self.assertEqual(order.amount_return, 0)
+                self.assertFalse(order.payment_ids.is_change)
+                self.assertEqual(order.picking_ids.move_ids.location_dest_id.usage, 'internal')
+                self.assertEqual(order.picking_ids.move_ids.location_id.usage, 'customer')
+                data = json.loads(capture_close(session, {}, False)['payload'])
+                data.update(shift=opening['shift'], counted=100 if method.is_cash_count else 200)
+                self.assertEqual(data['payments'][0]['amount'], -100)
+                close = self.send_close(data)
+                self.assertEqual(close['status'], 'closed', close)
+                self.assertEqual(session.move_id.state, 'posted')
+                case.rollback()
 
     def test_free_checkout_and_close(self):
         self.close_empty()
@@ -908,7 +985,7 @@ class TestPosting(TestPoSCommon):
         self.queue._receive_opening(self.device, self.opening())
         shift = self.sale['shift']
         now = fields.Datetime.now()
-        for i, (direction, label) in enumerate([('in', 'in'), ('out', 'Sortie espèces')], 1):
+        for i, (direction, label) in enumerate([('in', 'in'), ('out', 'Sortie espÃ¨ces')], 1):
             obj = dict(v=3, label=label, event=movement_id(shift, i), shift=shift, source_line=i,
                        currency=self.currency.name, direction=direction, amount=10,
                        reason='Test-1', moved_at=str(now), business_date=str(now.date()))

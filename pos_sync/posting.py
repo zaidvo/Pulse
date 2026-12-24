@@ -96,7 +96,7 @@ def match_options(product, line):
     return selected
 
 
-def match_payment(methods, device, payment):
+def match_payment(methods, device, payment, *, allow_payout=False):
     key, kind = payment['key'], payment.get('kind')
     aliases = device.get('payments', {})
     name = aliases.get(key, key)
@@ -110,7 +110,7 @@ def match_payment(methods, device, payment):
                                    and not m.use_payment_terminal)
     if (len(matched) != 1 or matched.type not in ('cash', 'bank') or
             (kind and matched.type != kind) or matched.split_transactions or
-            matched.use_payment_terminal or (payment['amount'] < 0 and not matched.is_cash_count)):
+            matched.use_payment_terminal or (payment['amount'] < 0 and not allow_payout and not matched.is_cash_count)):
         raise InvalidSale('Missing, ambiguous or unsupported payment method')
     return matched
 
@@ -210,16 +210,18 @@ def post_sale(env, device, sale):
 
     payments = []
     tenders = []
+    refund = sale['total'] < 0
     for payment in sale['payments']:
-        method = match_payment(session.payment_method_ids, device, payment)
-        if payment['amount'] > 0:
+        method = match_payment(session.payment_method_ids, device, payment, allow_payout=refund)
+        if payment['amount'] and (payment['amount'] < 0) == refund:
             tenders.append((method.is_cash_count, payment['amount']))
         payments.append(Command.create(dict(
             payment_method_id=method.id, amount=payment['amount'],
-            payment_date=payment.get('paid_utc', sale['sold_utc']), is_change=payment['amount'] < 0,
+            payment_date=payment.get('paid_utc', sale['sold_utc']),
+            is_change=not refund and payment['amount'] < 0,
         )))
     paid = sum(p['amount'] for p in sale['payments'])
-    returned = currency.round(-sum(p['amount'] for p in sale['payments'] if p['amount'] < 0))
+    returned = 0 if refund else currency.round(-sum(p['amount'] for p in sale['payments'] if p['amount'] < 0))
     if currency.compare_amounts(returned, sale.get('amount_return', returned)):
         raise InvalidSale('Change does not match payment lines')
     adjustment = 0

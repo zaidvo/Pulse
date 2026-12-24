@@ -111,7 +111,10 @@ def validate_close(obj):
                 or not isinstance(p['key'], str) or not p['key'].strip()
                 or p['kind'] not in ('cash', 'bank')):
             raise ValueError('Unsupported closing payment')
-        amounts.append(p['amount'])
+        # Refunds can exceed sales for a method. Physical counts stay nonnegative.
+        net = p['amount']
+        if type(net) not in (int, float) or not -10**10 <= net <= 10**10:
+            raise ValueError('Invalid closing payment total')
     if any(type(n) not in (int, float) or not math.isfinite(n) or not 0 <= n <= 10**10 for n in amounts):
         raise ValueError('Invalid closing amounts')
     payload = encode(obj)
@@ -202,7 +205,7 @@ def _reconcile(queue, device, session, obj):
         raise InvalidSale('Unverified central orders')
     expected = defaultdict(float)
     for payment in obj['payments']:
-        expected[match_payment(session.payment_method_ids, device, payment)] += payment['amount']
+        expected[match_payment(session.payment_method_ids, device, payment, allow_payout=True)] += payment['amount']
     actual = _totals(orders, currency)
     if expected.keys() != actual.keys() or any(
             currency.compare_amounts(expected[m], actual[m]) for m in actual):

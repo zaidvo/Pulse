@@ -182,6 +182,10 @@ class Queue(models.Model):
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.14.0.0')
                 if row.kind == 'sale' and payload['v'] >= 5 and info.get('sale_taxes') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.13.0.0')
+                if (row.kind == 'sale' and payload['v'] >= 5
+                        and any(line['qty'] < 0 for line in payload['lines'])
+                        and info.get('manual_refunds') is not True):
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.18.0.0')
                 if ('accounting_date' in payload or any('scheduled' in p for p in payload.get('stock_times', []))) and info.get('original_dates') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.15.0.0')
                 if ((row.kind == 'sale' and payload['v'] >= 3 and payload['total'] == 0)
@@ -321,7 +325,7 @@ class Order(models.Model):
     def _sync_unsupported(self):
         self.ensure_one()
         return bool(self.to_invoice or self.fiscal_position_id or self.partner_id
-                    or self.lines.pack_lot_ids or self.lines.combo_parent_id
+                    or self.lines.refunded_orderline_id or self.lines.pack_lot_ids or self.lines.combo_parent_id
                     or self.lines.custom_attribute_value_ids)
 
     def _queue_sale(self, previous=None):
@@ -476,7 +480,7 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'free_sales_and_negative_expected':True,
+        return request.make_json_response({'protocol':3,'manual_refunds':True,'free_sales_and_negative_expected':True,
                                           'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items

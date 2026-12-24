@@ -140,7 +140,7 @@ def validate(obj):
                 raise ValueError('Unsupported payment type')
             if 'paid_utc' in row:
                 shift_time(row['paid_utc'])
-                if number(row['amount']) < 0 and row['kind'] != 'cash':
+                if due >= 0 and number(row['amount']) < 0 and row['kind'] != 'cash':
                     raise ValueError('Only cash change is supported')
             for name in fields[1:]:
                 number(row[name])
@@ -165,16 +165,21 @@ def validate(obj):
             raise ValueError('Rounded totals need review')
     elif adjustment or abs(due-lines)>Decimal('0.01') or abs(due-paid)>Decimal('0.01'):
         raise ValueError('Totals need review')
-    if due < 0:
-        raise ValueError('Totals need review')
+    if any(not l['qty'] or l['unit'] < 0 or not 0 <= l['discount'] <= 100
+           or (l['qty'] < 0 and l['amount'] > 0) for l in obj['lines']):
+        raise ValueError('Invalid quantity, price or discount')
+    has_return = any(l['qty'] < 0 for l in obj['lines'])
+    if has_return and (obj['v'] < 5 or due == 0):
+        raise ValueError('Refund requires signed totals and original taxes')
+    if due < 0 and (not has_return or paid >= 0 or obj.get('amount_return')
+                    or any(p['amount'] > 0 for p in obj['payments'])):
+        raise ValueError('Invalid refund payment')
     # A free sale cannot disguise offsetting charges, refunds or change.
     if due == 0 and (adjustment or obj.get('amount_return', 0)
                      or any(p['amount'] != 0 for p in obj['payments'])
                      or any(l['amount'] != 0 or l['unit'] < 0 or not 0 <= l['discount'] <= 100
                             for l in obj['lines'])):
         raise ValueError('Invalid free sale')
-    if any(x['qty'] <= 0 for x in obj['lines']):
-        raise ValueError('Refund requires review')
     return encode(obj)
 
 
