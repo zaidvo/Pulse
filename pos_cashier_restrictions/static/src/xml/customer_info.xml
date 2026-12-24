@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="pos_cashier_restrictions.CustomerInfoPopup">
+        <Dialog title="'Customer Info'">
+            <div class="d-flex flex-column gap-3">
+                <div>
+                    <label class="form-label" for="pos_contact_name">Name <span class="text-muted">(optional)</span></label>
+                    <input id="pos_contact_name" type="text" class="form-control form-control-lg"
+                           t-ref="name" t-model="state.name" t-att-maxlength="nameMax"
+                           autocomplete="off" t-on-keydown="onKeydown"/>
+                </div>
+                <div>
+                    <label class="form-label" for="pos_contact_phone">Phone <span class="text-muted">(optional)</span></label>
+                    <input id="pos_contact_phone" type="text" inputmode="numeric" class="form-control form-control-lg"
+                           t-att-value="state.phone" t-att-maxlength="phoneMax" t-on-input="onPhoneInput"
+                           autocomplete="off" t-on-keydown="onKeydown"/>
+                    <div class="form-text">Digits only, up to <t t-esc="phoneMax"/>.</div>
+                </div>
+            </div>
+            <t t-set-slot="footer">
+                <button class="btn btn-primary btn-lg lh-lg" t-on-click="save">Save</button>
+                <button class="btn btn-secondary btn-lg lh-lg" t-on-click="clear">Clear</button>
+                <button class="btn btn-secondary btn-lg lh-lg" t-on-click="props.close">Cancel</button>
+            </t>
+        </Dialog>
+    </t>
+</templates>

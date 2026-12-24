@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
+        <xpath expr="//OrderlineNoteButton[@label='internalNoteLabel()']" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+        <xpath expr="//SelectPartnerButton" position="attributes">
+            <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
+        </xpath>
+        <xpath expr="//button[hasclass('more-btn')]" position="attributes">
+            <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
+        </xpath>
+        <!-- Global Discounts (pos_discount) only lives in the hidden Actions
+             dialog. Tills get that one button on the main bar instead. -->
+        <xpath expr="//button[hasclass('more-btn')]" position="before">
+            <button t-if="!props.showRemainingButtons and pos.config.hide_till_actions_and_customer
+                          and pos.config.module_pos_discount and pos.config.discount_product_id"
+                    class="js_discount till-discount-btn" t-att-class="buttonClass"
+                    t-on-click="() => this.clickDiscount()">
+                <i class="fa fa-tag me-1"/>Discount
+            </button>
+        </xpath>
+    </t>
+    <t t-inherit="point_of_sale.OrderSummary" t-inherit-mode="extension">
+        <xpath expr="//Orderline/t[@t-set-slot='product-name']" position="inside">
+            <button t-if="pos.config.hide_till_actions_and_customer and currentOrder.state === 'draft'"
+                    type="button" class="btn btn-light text-danger ms-2 px-2 py-1"
+                    title="Remove item" t-att-aria-label="'Remove ' + line.getDisplayData().productName"
+                    t-on-click.stop="() => this.removeTillLine(line)">
+                <i class="fa fa-times fa-lg" aria-hidden="true"/>
+            </button>
+        </xpath>
+    </t>
+    <t t-inherit="point_of_sale.ActionpadWidget" t-inherit-mode="extension">
+        <xpath expr="//SelectPartnerButton" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+        <xpath expr="//button[hasclass('mobile-more-button')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+    </t>
+    <t t-inherit="point_of_sale.PaymentScreenButtons" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('partner-button')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+        <!-- An invoice needs a customer, which tills cannot select. -->
+        <xpath expr="//button[hasclass('js_invoice')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+        <!-- Optional name and phone stored on the order, on every register. -->
+        <xpath expr="//button[hasclass('js_invoice')]" position="after">
+            <button class="button customer-info-button btn btn-light btn-lg w-100 w-md-50 lh-lg text-truncate"
+                    t-att-class="{ 'highlight text-action': currentOrder.contact_name or currentOrder.contact_phone }"
+                    t-on-click="() => this.editCustomerInfo()">
+                <i class="fa fa-address-card-o me-2" role="img" aria-hidden="true"/>
+                <span class="customer-info-label" t-esc="customerInfoLabel"/>
+            </button>
+        </xpath>
+    </t>
+</templates>

@@ -8,7 +8,7 @@ import requests
 from odoo import api, fields, models, http
 from odoo.http import request
 from odoo.exceptions import UserError
-from .protocol import encode, validate, validate_opening, receipt
+from .protocol import CONTACT_FIELDS, contact_values, encode, validate, validate_opening, receipt
 from .posting import attributes, post_sale, tax_snapshot, rounding_rule, SessionUnavailable, InvalidSale
 from .closing import capture_close, upload_close, receive_close, validate_close
 from .cash import capture_cash, receive_cash, upload_cash, validate_cash
@@ -182,6 +182,13 @@ class Queue(models.Model):
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.14.0.0')
                 if row.kind == 'sale' and payload['v'] >= 5 and info.get('sale_taxes') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.13.0.0')
+                if (row.kind == 'sale' and payload['v'] >= 5
+                        and any(line['qty'] < 0 for line in payload['lines'])
+                        and info.get('manual_refunds') is not True):
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.18.0.0')
+                if (row.kind == 'sale' and any(l.get('global_discount') for l in payload['lines'])
+                        and info.get('global_discount') is not True):
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.19.0.0')
                 if ('accounting_date' in payload or any('scheduled' in p for p in payload.get('stock_times', []))) and info.get('original_dates') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.15.0.0')
                 if ((row.kind == 'sale' and payload['v'] >= 3 and payload['total'] == 0)
@@ -321,7 +328,7 @@ class Order(models.Model):
     def _sync_unsupported(self):
         self.ensure_one()
         return bool(self.to_invoice or self.fiscal_position_id or self.partner_id
-                    or self.lines.pack_lot_ids or self.lines.combo_parent_id
+                    or self.lines.refunded_orderline_id or self.lines.pack_lot_ids or self.lines.combo_parent_id
                     or self.lines.custom_attribute_value_ids)
 
     def _queue_sale(self, previous=None):
@@ -362,12 +369,21 @@ class Order(models.Model):
                                   kind=p.payment_method_id.type,
                                   paid_utc=stamp(p.payment_date),
                                   amount=p.amount) for p in o.payment_ids.sorted('id')])
+        # Odoo's order-wide discount is the register's discount product at a
+        # negative price. Only that product may carry one.
+        special = (o.config_id.discount_product_id
+                   if 'discount_product_id' in o.config_id._fields else o.env['product.product'])
+        for line, data in zip(o.lines, obj['lines']):
+            if special and line.product_id == special:
+                data['global_discount'] = True
         if o.config_id.cash_rounding:
             obj.update(v=6, rounding_rule=rounding_rule(o.config_id),
                        rounding=o.currency_id.round(sum(o.payment_ids.mapped('amount'))
                                                    - sum(o.lines.mapped('price_subtotal_incl'))))
         if o.pos_reference:
             obj['pos_reference'] = o.pos_reference
+        # Optional Customer Info (pos_cashier_restrictions), only when filled.
+        obj.update(contact_values(o, o._fields))
         try:
             validate(obj)
             state = 'review' if o._sync_unsupported() or len(encode(obj)) > 262144 else 'pending'
@@ -375,9 +391,11 @@ class Order(models.Model):
             state = 'review'
         if previous:
             old = json.loads(previous.payload)
-            base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options','subtotal','tax_amount','taxes')}
+            base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options','subtotal','tax_amount','taxes','global_discount')}
                                          for line in obj['lines']])
             base.pop('pos_reference', None)
+            for key in CONTACT_FIELDS:
+                base.pop(key, None)
             base.pop('stock_times')
             base.pop('amount_return')
             base.pop('rounding_rule', None)
@@ -476,7 +494,7 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'free_sales_and_negative_expected':True,
+        return request.make_json_response({'protocol':3,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
                                           'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items

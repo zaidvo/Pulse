@@ -6,6 +6,23 @@ from uuid import UUID
 from decimal import Decimal
 
 
+# Customer Info on an order and the most characters each may keep.
+CONTACT_FIELDS = {'contact_name': 20, 'contact_phone': 11}
+
+
+def contact_values(values, fields):
+    """Customer Info worth storing: trimmed non-empty text, cut to its limit.
+
+    values is a payload or an order, fields the names the target model has.
+    """
+    result = {}
+    for key, limit in CONTACT_FIELDS.items():
+        value = values[key] if key in fields and key in values else None
+        if isinstance(value, str) and value.strip():
+            result[key] = value.strip()[:limit]
+    return result
+
+
 def encode(obj):
     return json.dumps(obj, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
@@ -73,6 +90,10 @@ def validate(obj):
         ref = obj['pos_reference']
         if not isinstance(ref, str) or not ref.strip() or len(ref) > 256 or not ref.isprintable():
             raise ValueError('Invalid receipt number')
+    # Optional Customer Info typed at the till. Never a reason to refuse a
+    # sale: central keeps any text it gets, cut to the screen's limits.
+    if isinstance(obj, dict):
+        expected.update(k for k in CONTACT_FIELDS if k in obj)
     if not isinstance(obj, dict) or set(obj) != expected:
         raise ValueError('Unexpected shape')
     if type(obj['v']) is not int or obj['v'] not in (1, 2, 3, 4, 5, 6) or not isinstance(obj['currency'], str) or not re.fullmatch('[A-Z]{3}', obj['currency']):
@@ -102,6 +123,12 @@ def validate(obj):
                 extra.update(['subtotal', 'tax_amount', 'taxes'])
             if obj['v'] >= 4 and key == 'payments':
                 extra.add('paid_utc')
+            # Odoo's order-wide discount: the register's discount product at a
+            # negative price. Only sent with original tax snapshots.
+            if obj['v'] >= 5 and key == 'lines' and isinstance(row, dict) and 'global_discount' in row:
+                if row['global_discount'] is not True:
+                    raise ValueError('Invalid global discount flag')
+                extra.add('global_discount')
             if not isinstance(row, dict) or set(row) != set(fields) | extra:
                 raise ValueError('Unexpected line')
             if 'taxes' in row:
@@ -140,7 +167,7 @@ def validate(obj):
                 raise ValueError('Unsupported payment type')
             if 'paid_utc' in row:
                 shift_time(row['paid_utc'])
-                if number(row['amount']) < 0 and row['kind'] != 'cash':
+                if due >= 0 and number(row['amount']) < 0 and row['kind'] != 'cash':
                     raise ValueError('Only cash change is supported')
             for name in fields[1:]:
                 number(row[name])
@@ -165,16 +192,35 @@ def validate(obj):
             raise ValueError('Rounded totals need review')
     elif adjustment or abs(due-lines)>Decimal('0.01') or abs(due-paid)>Decimal('0.01'):
         raise ValueError('Totals need review')
-    if due < 0:
-        raise ValueError('Totals need review')
-    # A free sale cannot disguise offsetting charges, refunds or change.
+    def flagged(line):
+        return line.get('global_discount') is True
+    discounts = [l for l in obj['lines'] if flagged(l)]
+    # Odoo adds one discount line per tax group at qty 1 and a negative price,
+    # and only when the order has something to discount. Any positive qty is
+    # accepted here: the till screen locks the line, and central recomputes
+    # every total, so qty 2 at half the price posts the same amounts.
+    if discounts and (len(discounts) == len(obj['lines']) or any(
+            l['qty'] <= 0 or l['unit'] >= 0 or l['discount'] != 0 or l['amount'] > 0
+            for l in discounts)):
+        raise ValueError('Invalid global discount')
+    if any(not l['qty'] or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
+           or (l['qty'] < 0 and l['amount'] > 0) for l in obj['lines']):
+        raise ValueError('Invalid quantity, price or discount')
+    has_return = any(l['qty'] < 0 for l in obj['lines'])
+    if has_return and (obj['v'] < 5 or due == 0):
+        raise ValueError('Refund requires signed totals and original taxes')
+    if due < 0 and (not has_return or paid >= 0 or obj.get('amount_return')
+                    or any(p['amount'] > 0 for p in obj['payments'])):
+        raise ValueError('Invalid refund payment')
+    # A free sale cannot disguise offsetting charges, refunds or change. The
+    # only accepted offset is a 100% order discount, and refunds are already
+    # rejected above for zero totals.
     if due == 0 and (adjustment or obj.get('amount_return', 0)
                      or any(p['amount'] != 0 for p in obj['payments'])
-                     or any(l['amount'] != 0 or l['unit'] < 0 or not 0 <= l['discount'] <= 100
+                     or any((l['amount'] != 0 and not discounts)
+                            or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
                             for l in obj['lines'])):
         raise ValueError('Invalid free sale')
-    if any(x['qty'] <= 0 for x in obj['lines']):
-        raise ValueError('Refund requires review')
     return encode(obj)
 
 

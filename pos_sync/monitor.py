@@ -63,6 +63,16 @@ class SyncActivity(models.Model):
 class PosConfig(models.Model):
     _inherit = 'pos.config'
 
+    # A restored database may run on a different till. Never store its prefix.
+    sync_receipt_code = fields.Char(compute='_compute_sync_receipt_code')
+
+    def _compute_sync_receipt_code(self):
+        assigned = os.getenv('POS_SYNC_CONFIG') if os.getenv('POS_SYNC_ROLE') == 'till' else None
+        for config in self:
+            config.sync_receipt_code = (
+                f'POS{config.id:02d}' if config.id and str(config.id) == assigned else False
+            )
+
     def till_sync_status(self, details=False):
         self.ensure_one()
         if not self.env.user.has_group('point_of_sale.group_pos_user'):
@@ -91,13 +101,13 @@ class PosConfig(models.Model):
                 hint = reason(head.message) + ' Automatic retries continue.'
             elif head.create_date < fields.Datetime.now() - timedelta(minutes=5):
                 label, tone, hint = 'Delayed', 'danger', 'Ask a manager to check the upload job.'
-            hint = f'{KINDS[head.kind]} #{head.id} · {hint}'
+            hint = f'{KINDS[head.kind]} #{head.id} Â· {hint}'
         logs = []
         if details:
             for row in queue.search(domain + [('state', '!=', 'received')], order='write_date desc, id desc', limit=20):
                 ref = row.order_id.pos_reference or row.session_id.name or ''
                 status = {'sent': 'Sent', 'review': 'Needs review', 'pending': 'Waiting'}[row.state]
-                logs.append((row.write_date, f'{KINDS[row.kind]} #{row.id} {ref} · {status}'))
+                logs.append((row.write_date, f'{KINDS[row.kind]} #{row.id} {ref} Â· {status}'))
             logs.extend((r.write_date, r.detail) for r in self.env['pos.sync.activity'].sudo().search(
                 [('config_id', '=', self.id), ('channel', '=', 'Sales')], limit=10))
         return {'sales': dict(label=label, tone=tone, count=count, hint=hint,
