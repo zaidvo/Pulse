@@ -83,6 +83,17 @@ def match_product(env, company, device, line):
     return product
 
 
+def match_discount(config, line):
+    """An order-wide discount always posts to this register's own discount product."""
+    product = (config.discount_product_id if 'discount_product_id' in config._fields
+               else config.env['product.product'])
+    if not config.module_pos_discount or not product:
+        raise InvalidSale('Global discount is not enabled on the central register')
+    if not line['key'] or product.default_code != line['key'] or line.get('options'):
+        raise InvalidSale('Global discount product reference differs')
+    return product
+
+
 def match_options(product, line):
     available = product.product_tmpl_id.attribute_line_ids.product_template_value_ids
     selected = []
@@ -179,9 +190,13 @@ def post_sale(env, device, sale):
     products = []
     total = tax = 0.0
     for line in sale['lines']:
-        product = match_product(env, config.company_id, device, line)
+        order_discount = line.get('global_discount') is True
+        if order_discount:
+            product = match_discount(config, line)
+        else:
+            product = match_product(env, config.company_id, device, line)
         products.append(product)
-        if line['unit'] < 0 or not 0 <= line['discount'] <= 100:
+        if (line['unit'] < 0 and not order_discount) or not 0 <= line['discount'] <= 100:
             raise InvalidSale('Invalid price or discount')
         if sale['v'] >= 5:
             taxes = original_taxes(env, config.company_id, line['taxes'])

@@ -1065,3 +1065,133 @@ class TestPosting(TestPoSCommon):
         self.sale.update(event=str(uuid4()), order=str(uuid4()), shift=str(uuid4()))
         self.assertEqual(self.receive()['status'], 'retry')
         self.assertEqual(len(self.pos_session.order_ids), 1)
+
+    # Global Discounts (pos_discount): one negative line per tax group for the
+    # register's discount product. Skipped when pos_discount is not installed.
+
+    def _enable_global_discount(self):
+        if 'discount_product_id' not in self.config._fields:
+            self.skipTest('Global Discounts (pos_discount) is not installed')
+        self.disc = self.env.ref('pos_discount.product_product_consumable')
+        self.close_empty()
+        self.config.write(dict(module_pos_discount=True, discount_product_id=self.disc.id))
+        self.assertEqual(self.queue._receive_opening(self.device, self.opening())['status'], 'opened')
+        self.pos_session = self.config.current_session_id
+        self.vat = self.env['account.tax'].create(dict(
+            name='Discount VAT', amount=15, price_include_override='tax_excluded'))
+        self.cake = self.env['product.product'].create(dict(
+            name='Test cake', default_code='PILOT-CAKE', available_in_pos=True,
+            taxes_id=[(5, 0, 0)], list_price=40))
+        self.device['skus'].append('PILOT-CAKE')
+
+    def _discount_checkout(self, items, pc):
+        """Check out on the till like pos_discount does and return the queued payload."""
+        currency, untaxed = self.currency, self.env['account.tax']
+        rows, bases = list(items), {}
+        for _, qty, price, taxes in items:
+            bases[taxes] = bases.get(taxes, 0) + qty * price
+        rows += [(self.disc, 1, -pc / 100 * base, taxes) for taxes, base in bases.items()]
+        lines, total, tax = [], 0, 0
+        for product, qty, price, taxes in rows:
+            amounts = (taxes or untaxed).compute_all(price, currency, qty, product=product)
+            lines.append((0, 0, dict(product_id=product.id, qty=qty, price_unit=price,
+                                     tax_ids=[(6, 0, taxes.ids)],
+                                     price_subtotal=amounts['total_excluded'],
+                                     price_subtotal_incl=amounts['total_included'])))
+            total += amounts['total_included']
+            tax += amounts['total_included'] - amounts['total_excluded']
+        total = currency.round(total)
+        with self.env.cr.savepoint() as checkout:
+            orders = self.env['pos.order']
+            order_id = orders._process_order(dict(
+                name='Discount test', uuid=str(uuid4()), date_order=self.sale['sold_utc'],
+                session_id=self.pos_session.id, user_id=self.env.uid, state='paid',
+                company_id=self.config.company_id.id, pricelist_id=self.config.pricelist_id.id,
+                amount_total=total, amount_tax=currency.round(tax), amount_paid=total,
+                amount_return=0, to_invoice=False, lines=lines,
+                payment_ids=[(0, 0, dict(payment_method_id=self.cash_pm1.id, amount=total,
+                                         payment_date=self.sale['sold_utc']))] if total else []), False)
+            row = orders.browse(order_id)._queue_sale()
+            self.assertEqual(row.state, 'pending', row.message)
+            sale = json.loads(row.payload)
+            checkout.rollback()
+        validate(sale)
+        return sale
+
+    def test_global_discount_per_tax_group_posts_and_closes(self):
+        self._enable_global_discount()
+        sale = self._discount_checkout([(self.tea, 1, 120, self.vat), (self.cake, 1, 40, self.env['account.tax'])], 10)
+        discounts = [l for l in sale['lines'] if l.get('global_discount')]
+        self.assertEqual(sorted((l['key'], l['qty'], l['unit'], len(l['taxes'])) for l in discounts),
+                         [('DISC', 1, -12.0, 1), ('DISC', 1, -4.0, 0)])
+        self.assertFalse(any('global_discount' in l for l in sale['lines'][:2]))
+        self.assertEqual(sale['total'], 160.2)
+        self.sale = dict(sale, shift=self.pos_session.sync_source_shift)
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        self.assertEqual(self.receive()['status'], 'duplicate')
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, order.amount_tax, order.amount_paid), (160.2, 16.2, 160.2))
+        posted = order.lines.filtered(lambda l: l.product_id == self.disc)
+        self.assertEqual(sorted((l.price_unit, l.price_subtotal_incl, l.tax_ids.ids) for l in posted),
+                         [(-12.0, -13.8, self.vat.ids), (-4.0, -4.0, [])])
+        session = self.pos_session
+        data = json.loads(capture_close(session, {}, False)['payload'])
+        data.update(shift=session.sync_source_shift, counted=210.2)
+        close = self.send_close(data)
+        self.assertEqual(close['status'], 'closed', close)
+        move = session.move_id
+        self.assertEqual(move.state, 'posted')
+        self.assertAlmostEqual(sum(move.line_ids.filtered('tax_line_id').mapped('balance')), -16.2)
+        income = move.line_ids.filtered(lambda l: l.account_id.account_type == 'income' and not l.tax_line_id)
+        self.assertAlmostEqual(sum(income.mapped('balance')), -144)
+
+    def test_full_global_discount_is_free_sale(self):
+        self._enable_global_discount()
+        sale = self._discount_checkout([(self.tea, 1, 100, self.vat)], 100)
+        self.assertEqual((sale['total'], sale['payments']), (0, []))
+        with self.assertRaises(ValueError):
+            validate(dict(sale, payments=[dict(key=self.cash_pm1.name, kind='cash', amount=0,
+                                               paid_utc=sale['sold_utc'])], amount_return=1))
+        self.sale = dict(sale, shift=self.pos_session.sync_source_shift)
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, len(order.lines)), (0, 2))
+
+    def test_global_discount_rejections(self):
+        self._enable_global_discount()
+        sale = self._discount_checkout([(self.tea, 1, 120, self.vat)], 10)
+        product, discount = sale['lines']
+        plain = {k: v for k, v in discount.items() if k != 'global_discount'}
+        for lines in ([product, dict(discount, global_discount=1)],
+                      [product, plain],
+                      [dict(product, global_discount=True), discount],
+                      [product, dict(discount, qty=-1, amount=13.8)],
+                      [product, dict(discount, discount=5)]):
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                validate(dict(sale, lines=lines))
+        self.sale = dict(sale, shift=self.pos_session.sync_source_shift)
+        for change, reason in ((lambda: self.disc.write(dict(default_code='OTHER')), 'reference differs'),
+                               (lambda: self.config.write(dict(discount_product_id=False)), 'not enabled')):
+            with self.env.cr.savepoint() as case:
+                change()
+                result = self.receive()
+                self.assertEqual(result['status'], 'review')
+                self.assertIn(reason, result['reason'])
+                case.rollback()
+        self.assertEqual(self.receive()['status'], 'posted')
+
+    def test_global_discount_waits_for_central_upgrade(self):
+        self._enable_global_discount()
+        sale = self._discount_checkout([(self.tea, 1, 120, self.vat)], 10)
+        row = self.queue.create(dict(origin=str(self.config.id), sale=sale['order'],
+                                     event=sale['event'], payload=encode(sale), state='pending'))
+        caps = dict(protocol=3, pos_reference=True, transaction_times=True, sale_taxes=True,
+                    original_dates=True)
+        self.assertEqual(self._upload([Mock(status_code=200, json=lambda: caps)]), 0)
+        self.assertIn('18.0.19.0.0', row.message)
+        new = Mock(status_code=200, json=lambda: dict(caps, global_discount=True))
+        ok = Mock(status_code=200, json=lambda: dict(status='posted', event=row.event, order_id=31))
+        self.assertEqual(self._upload([new, ok]), 1)
+        self.assertEqual(row.state, 'sent')

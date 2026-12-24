@@ -10,6 +10,16 @@
         <xpath expr="//button[hasclass('more-btn')]" position="attributes">
             <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
         </xpath>
+        <!-- Global Discounts (pos_discount) only lives in the hidden Actions
+             dialog. Tills get that one button on the main bar instead. -->
+        <xpath expr="//button[hasclass('more-btn')]" position="before">
+            <button t-if="!props.showRemainingButtons and pos.config.hide_till_actions_and_customer
+                          and pos.config.module_pos_discount and pos.config.discount_product_id"
+                    class="js_discount till-discount-btn" t-att-class="buttonClass"
+                    t-on-click="() => this.clickDiscount()">
+                <i class="fa fa-tag me-1"/>Discount
+            </button>
+        </xpath>
     </t>
     <t t-inherit="point_of_sale.OrderSummary" t-inherit-mode="extension">
         <xpath expr="//Orderline/t[@t-set-slot='product-name']" position="inside">

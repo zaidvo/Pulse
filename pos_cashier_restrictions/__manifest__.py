@@ -1,7 +1,7 @@
 {
     'name': 'POS Cashier UI',
-    'summary': 'Simplify till controls and add a remove button to each cart line',
-    'version': '18.0.1.1.0',
+    'summary': 'Simplify till controls, show Global Discount and add a remove button to each cart line',
+    'version': '18.0.1.2.0',
     'license': 'LGPL-3',
     'depends': ['point_of_sale'],
     'assets': {

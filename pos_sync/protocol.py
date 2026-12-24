@@ -102,6 +102,12 @@ def validate(obj):
                 extra.update(['subtotal', 'tax_amount', 'taxes'])
             if obj['v'] >= 4 and key == 'payments':
                 extra.add('paid_utc')
+            # Odoo's order-wide discount: the register's discount product at a
+            # negative price. Only sent with original tax snapshots.
+            if obj['v'] >= 5 and key == 'lines' and isinstance(row, dict) and 'global_discount' in row:
+                if row['global_discount'] is not True:
+                    raise ValueError('Invalid global discount flag')
+                extra.add('global_discount')
             if not isinstance(row, dict) or set(row) != set(fields) | extra:
                 raise ValueError('Unexpected line')
             if 'taxes' in row:
@@ -165,7 +171,16 @@ def validate(obj):
             raise ValueError('Rounded totals need review')
     elif adjustment or abs(due-lines)>Decimal('0.01') or abs(due-paid)>Decimal('0.01'):
         raise ValueError('Totals need review')
-    if any(not l['qty'] or l['unit'] < 0 or not 0 <= l['discount'] <= 100
+    def flagged(line):
+        return line.get('global_discount') is True
+    discounts = [l for l in obj['lines'] if flagged(l)]
+    # Odoo adds one discount line per tax group, always qty 1 at a negative
+    # price, and only when the order has something to discount.
+    if discounts and (len(discounts) == len(obj['lines']) or any(
+            l['qty'] <= 0 or l['unit'] >= 0 or l['discount'] != 0 or l['amount'] > 0
+            for l in discounts)):
+        raise ValueError('Invalid global discount')
+    if any(not l['qty'] or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
            or (l['qty'] < 0 and l['amount'] > 0) for l in obj['lines']):
         raise ValueError('Invalid quantity, price or discount')
     has_return = any(l['qty'] < 0 for l in obj['lines'])
@@ -174,10 +189,13 @@ def validate(obj):
     if due < 0 and (not has_return or paid >= 0 or obj.get('amount_return')
                     or any(p['amount'] > 0 for p in obj['payments'])):
         raise ValueError('Invalid refund payment')
-    # A free sale cannot disguise offsetting charges, refunds or change.
+    # A free sale cannot disguise offsetting charges, refunds or change. The
+    # only accepted offset is a 100% order discount, and refunds are already
+    # rejected above for zero totals.
     if due == 0 and (adjustment or obj.get('amount_return', 0)
                      or any(p['amount'] != 0 for p in obj['payments'])
-                     or any(l['amount'] != 0 or l['unit'] < 0 or not 0 <= l['discount'] <= 100
+                     or any((l['amount'] != 0 and not discounts)
+                            or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
                             for l in obj['lines'])):
         raise ValueError('Invalid free sale')
     return encode(obj)
