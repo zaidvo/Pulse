@@ -200,6 +200,9 @@ class Queue(models.Model):
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.8.0.0')
                     upload_cash(row, payload, send)
                     continue
+                if (row.kind == 'session_close' and ('bank_diffs' in payload or payload['counted'] < 0)
+                        and info.get('exact_copy') is not True):
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.21.0.0')
                 if row.kind == 'session_close':
                     if info.get('session_close') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.7.0.0')
@@ -494,7 +497,7 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
+        return request.make_json_response({'protocol':3,'exact_copy':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
                                           'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items

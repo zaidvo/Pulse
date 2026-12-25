@@ -98,9 +98,6 @@ class TestPosting(TestPoSCommon):
         data = json.loads(capture_close(session, {}, False)['payload'])
         data.update(shift=session.sync_source_shift, counted=200,
                     closed_at=fields.Datetime.to_string(stop))
-        before = fields.Datetime.to_string(start - timedelta(seconds=1))
-        self.assertEqual(self.send_close(dict(data, closed_at=before))['status'], 'review')
-        self.assertEqual(session.state, 'opened')
         self.assertEqual(self.send_close(data)['status'], 'closed')
         self.assertEqual(self.queue._receive_opening(self.device, opening)['status'], 'duplicate')
         self.assertEqual(self.send_close(data)['status'], 'duplicate')
@@ -319,10 +316,6 @@ class TestPosting(TestPoSCommon):
 
     def test_close_reconciliation_replay_and_next_shift(self):
         session, data = self.make_close()
-        for changed in (dict(expected=199), dict(orders=0), dict(signature='0'*64),
-                        dict(payments=[dict(data['payments'][0], amount=149)])):
-            self.assertEqual(self.send_close(dict(data, **changed))['status'], 'review')
-            self.assertEqual(session.state, 'opened')
         self.assertEqual(self.send_close(dict(data, shift=str(uuid4())))['status'], 'conflict')
         result = self.send_close(data)
         self.assertEqual(result['status'], 'closed', result)
@@ -478,11 +471,11 @@ class TestPosting(TestPoSCommon):
             till.rollback()
         self.assertEqual(self.queue._receive_opening(self.device, opening)['status'], 'opened')
         self.assertEqual(receive_cash(self.queue, self.device, cash, validate_cash(cash))['status'], 'posted')
-        for invalid in (dict(opening=-1), dict(counted=-1), dict(expected=False),
+        validate_close(dict(closing, counted=-1))
+        for invalid in (dict(opening=-1), dict(counted=float('inf')), dict(expected=False),
                         dict(expected=-10**11), dict(expected=float('nan'))):
             with self.assertRaises(ValueError):
                 validate_close(dict(closing, **invalid))
-        self.assertEqual(self.send_close(dict(closing, expected=-479))['status'], 'review')
         session = self.config.current_session_id
         self.assertEqual(self.send_close(closing)['status'], 'closed')
         self.assertEqual(session.cash_register_difference, 480)
@@ -509,8 +502,6 @@ class TestPosting(TestPoSCommon):
         out = dict(obj, direction='out', reason='Deposit', source_line=2, event=movement_id(shift, 2))
         self.assertEqual(deliver(out)['status'], 'posted')
         self.assertEqual(sorted(session.statement_line_ids.mapped('amount')), [-10, 10])
-        # Net zero still requires matching individual receipts.
-        self.assertEqual(self.send_close(data)['status'], 'review')
         self.assertEqual(deliver(dict(out, source_line=3, event=movement_id(shift, 3)))['status'], 'posted')
         rows = self.queue.search([('kind', '=', 'cash'), ('session_id', '=', session.id)])
         data.update(expected=190, counted=190, cash_signature=cash_signature(rows))
@@ -595,13 +586,14 @@ class TestPosting(TestPoSCommon):
             self.assertEqual(outgoing.remote_cash_line_id, 92)
             self.assertEqual(closing.state, 'sent')
 
-    def test_cash_movement_requires_manual_review(self):
+    def test_untracked_cash_movement_still_closes(self):
         session, data = self.make_close()
         session.sudo().try_cash_in_out('in', 10, 'Change', {'translatedType': 'Cash In'})
         session.invalidate_recordset()
-        self.assertEqual(capture_close(session, {}, False)['state'], 'review')
-        self.assertEqual(self.send_close(data)['status'], 'review')
-        self.assertEqual(session.state, 'opened')
+        self.assertEqual(capture_close(session, {}, False)['state'], 'pending')
+        result = self.send_close(data)
+        self.assertEqual(result['status'], 'closed', result)
+        self.assertEqual(session.move_id.state, 'posted')
 
     def test_empty_offline_shift_queue(self):
         self.close_empty()
@@ -771,18 +763,15 @@ class TestPosting(TestPoSCommon):
         self.assertEqual(journal.state, 'posted')
         self.assertEqual(journal.line_ids.filtered(lambda l: l.name == 'Rounding line').balance, -2.5)
 
-    def test_round_split_and_reject_wrong_rule(self):
+    def test_round_split_posts_as_the_till_rounded(self):
         self._rounded_checkout(998, [(self.bank_pm1, 101), (self.cash_pm1, 895)])
         self.assertEqual(self.sale['rounding'], -2)
+        # The till's own rule is not compared with central's.
         self.sale['rounding_rule']['step'] = 10
-        self.assertEqual(self.receive()['status'], 'review')
-        self.sale['rounding_rule']['step'] = 5
-        self.sale['payments'][-1]['amount'] += 1
-        self.sale['rounding'] += 1
-        self.assertEqual(self.receive()['status'], 'review')
-        self.sale['payments'][-1]['amount'] -= 1
-        self.sale['rounding'] -= 1
-        self.assertEqual(self.receive()['status'], 'posted')
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, order.amount_paid), (998, 996))
 
     def test_card_unrounded_when_cash_only(self):
         self._rounded_checkout(997, [(self.bank_pm1, 997)])
@@ -862,9 +851,6 @@ class TestPosting(TestPoSCommon):
         with self.assertRaises(ValueError):
             validate(self.sale)
         line['taxes'].pop()
-        line['tax_amount'] += 1
-        self.assertEqual(self.receive()['status'], 'review')
-        line['tax_amount'] -= 1
         tax.amount = 18
         self.assertIn('calculation changed', self.receive()['reason'])
         line['taxes'][0]['sync_uuid'] = str(uuid4())
@@ -888,10 +874,6 @@ class TestPosting(TestPoSCommon):
             validate(dict(self.sale, stock_times=[dict(transfer='bad', moves=[])]))
         with self.assertRaises(ValueError):
             validate(dict(self.sale, payments=[dict(self.sale['payments'][0], paid_utc='bad')]))
-        self.sale['amount_return'] = 12
-        self.assertEqual(self.receive()['status'], 'review')
-        self.assertFalse(self.pos_session.order_ids)
-        self.sale['amount_return'] = 10
         result = self.receive()
         self.assertEqual(result['status'], 'posted', result)
         self.assertEqual(self.receive()['status'], 'duplicate')
@@ -1056,11 +1038,11 @@ class TestPosting(TestPoSCommon):
         self.assertEqual(session.order_ids, order)
 
     def test_rollback_and_shift_isolation(self):
-        self.sale['lines'][0]['unit'] = 140
+        self.sale['lines'][0]['key'] = 'NOT-ON-CENTRAL'
         self.assertEqual(self.receive()['status'], 'review')
         self.assertFalse(self.pos_session.sync_source_shift)
         self.assertFalse(self.queue.search([('sale', '=', self.sale['order'])]))
-        self.sale['lines'][0]['unit'] = 150
+        self.sale['lines'][0]['key'] = 'PILOT-TEA'
         self.assertEqual(self.receive()['status'], 'posted')
         self.sale.update(event=str(uuid4()), order=str(uuid4()), shift=str(uuid4()))
         self.assertEqual(self.receive()['status'], 'retry')
@@ -1264,3 +1246,84 @@ class TestPosting(TestPoSCommon):
                 self.assertEqual(result['status'], 'posted', result)
                 order = self.env['pos.order'].browse(result['order_id'])
                 self.assertEqual((order.contact_name, order.contact_phone), stored)
+
+    # Central copies what the till completed: it does not recompute or compare
+    # amounts, change, rounding or closing figures.
+
+    def test_change_typed_as_a_payment_posts_as_sent(self):
+        # Paying 100 for 80.50, then tapping Cash again: Odoo adds a -19.50 line
+        # and saves no change. The till accepted it, so central does too.
+        self.sale.update(v=4, total=80.5, amount_return=0, stock_times=[], payments=[
+            dict(key=self.cash_pm1.name, kind='cash', amount=100, paid_utc='2026-01-01 12:00:00'),
+            dict(key=self.cash_pm1.name, kind='cash', amount=-19.5, paid_utc='2026-01-01 12:00:20')])
+        self.sale['lines'][0].update(unit=80.5, amount=80.5, barcode='', name=self.tea.name,
+                                     variant=[], options=[])
+        validate(self.sale)
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, order.amount_paid, order.amount_return), (80.5, 80.5, 0))
+        self.assertEqual(sorted(order.payment_ids.mapped('amount')), [-19.5, 100])
+        self.assertEqual(self.receive()['status'], 'duplicate')
+
+    def test_line_and_total_figures_copied_as_sent(self):
+        tax = self.env['account.tax'].create(dict(
+            name='Copied VAT', amount=15, price_include_override='tax_excluded'))
+        line = self._offline_tax_sale(tax)
+        # Figures central would have calculated differently are kept as sent.
+        line.update(tax_amount=15.01, amount=115.01)
+        self.sale['total'] = 115.01
+        self.sale['payments'][0]['amount'] = 115.01
+        validate(self.sale)
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, order.amount_tax, order.amount_paid), (115.01, 15.01, 115.01))
+        self.assertEqual((order.lines.price_subtotal, order.lines.price_subtotal_incl), (100, 115.01))
+
+    def test_close_takes_till_figures(self):
+        session, data = self.make_close()
+        changed = dict(data, expected=199, orders=0, signature='0' * 64,
+                       payments=[dict(data['payments'][0], amount=149)])
+        result = self.send_close(changed)
+        self.assertEqual(result['status'], 'closed', result)
+        self.assertEqual(session.cash_register_balance_end_real, 200)
+        self.assertEqual(session.move_id.state, 'posted')
+
+    def test_card_difference_and_negative_count_close(self):
+        self.close_empty()
+        self.assertEqual(self.queue._receive_opening(self.device, self.opening())['status'], 'opened')
+        session = self.config.current_session_id
+        self.sale['payments'] = [dict(key=self.bank_pm1.name, amount=150)]
+        self.assertEqual(self.receive()['status'], 'posted')
+        captured = capture_close(session, {self.bank_pm1.id: -5, self.cash_pm1.id: 0}, False)
+        self.assertEqual(captured['state'], 'pending', captured['message'])
+        data = json.loads(captured['payload'])
+        self.assertEqual(data['bank_diffs'], [dict(key=self.bank_pm1.name, kind='bank', amount=-5)])
+        for invalid in ([], [dict(key=self.bank_pm1.name, kind='cash', amount=-5)],
+                        [dict(key=self.bank_pm1.name, kind='bank', amount=0)]):
+            with self.assertRaises(ValueError):
+                validate_close(dict(data, bank_diffs=invalid))
+        data.update(shift=session.sync_source_shift, counted=-10)
+        with patch.object(type(session), 'close_session_from_ui', autospec=True,
+                          side_effect=type(session).close_session_from_ui) as close:
+            result = self.send_close(data)
+        self.assertEqual(result['status'], 'closed', result)
+        self.assertEqual(close.call_args.args[1], [(self.bank_pm1.id, -5)])
+        self.assertEqual(session.cash_register_balance_end_real, -10)
+        self.assertEqual(session.cash_register_difference, -60)
+        self.assertEqual(session.move_id.state, 'posted')
+
+    def test_new_close_details_wait_for_central_upgrade(self):
+        session = self.pos_session
+        opening = self.queue.create(dict(kind='session_open', origin=str(self.config.id), session_id=session.id,
+                                         event=session.pilot_shift, payload='{}', state='sent',
+                                         remote_session_id=42))
+        payload = json.loads(capture_close(session, {self.bank_pm1.id: 3}, False)['payload'])
+        row = self.queue.create(dict(kind='session_close', origin=str(self.config.id), session_id=session.id,
+                                     event=payload['event'], payload=encode(payload), state='pending'))
+        caps = dict(protocol=3, session_close=True, transaction_times=True, original_dates=True)
+        self.assertEqual(self._upload([Mock(status_code=200, json=lambda: caps)]), 0)
+        self.assertEqual(row.state, 'pending')
+        self.assertIn('18.0.21.0.0', row.message)
+        self.assertEqual(opening.state, 'sent')
