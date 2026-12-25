@@ -8,7 +8,7 @@ import requests
 from odoo import api, fields, models, http
 from odoo.http import request
 from odoo.exceptions import UserError
-from .protocol import CONTACT_FIELDS, contact_values, encode, validate, validate_opening, receipt
+from .protocol import CONTACT_FIELDS, contact_values, encode, older_central_refuses, validate, validate_opening, receipt
 from .posting import attributes, post_sale, tax_snapshot, rounding_rule, SessionUnavailable, InvalidSale
 from .closing import capture_close, upload_close, receive_close, validate_close
 from .cash import capture_cash, receive_cash, upload_cash, validate_cash
@@ -153,23 +153,23 @@ class Queue(models.Model):
             if time.monotonic() - start > 30:
                 break
             if row.state == 'review':
-                # Older versions stored remote rejections alongside local safety holds.
-                # Only retry previously uploadable sales, never bypass local checks.
-                if (row.kind != 'sale' or row.message == 'Unsupported sale'
-                        or not row.order_id or row.remote_order_id
+                # Retry a held or rejected sale once it passes today's checks.
+                # Sales an older till held only for checks since removed are
+                # released here; customer, invoice, lot and combo sales stay held.
+                if (row.kind != 'sale' or not row.order_id or row.remote_order_id
                         or row.sale != row.order_id.uuid or str(row.order_id.config_id.id) != origin
                         or row.order_id.state not in ('paid', 'done')
-                        or row.order_id._sync_unsupported()):
+                        or row.order_id._sync_unsupported() or not _sendable(row.payload)):
                     _logger.warning('POS sync blocked by local review row %s: %s', row.id, row.message)
                     break
-                row.state = 'pending'
+                row.write(dict(state='pending', message=False))
             try:
                 payload = json.loads(row.payload)
                 if not isinstance(payload, dict) or payload.get('event') != row.event:
                     raise UserError('Invalid local event identity')
                 if row.kind == 'sale' and payload.get('order') != row.sale:
                     raise UserError('Invalid local sale identity')
-                if (row.kind != 'sale' or payload['v'] >= 3) and info is None:
+                if (row.kind != 'sale' or payload['v'] >= 3 or older_central_refuses(payload)) and info is None:
                     info = send('GET','bootstrap')
                     if not isinstance(info, dict) or info.get('protocol') != 3:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.4.0.0')
@@ -200,6 +200,8 @@ class Queue(models.Model):
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.8.0.0')
                     upload_cash(row, payload, send)
                     continue
+                if row.kind == 'sale' and older_central_refuses(payload) and info.get('exact_sale') is not True:
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.22.0.0')
                 if (row.kind == 'session_close' and ('bank_diffs' in payload or payload['counted'] < 0)
                         and info.get('exact_copy') is not True):
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.21.0.0')
@@ -387,11 +389,7 @@ class Order(models.Model):
             obj['pos_reference'] = o.pos_reference
         # Optional Customer Info (pos_cashier_restrictions), only when filled.
         obj.update(contact_values(o, o._fields))
-        try:
-            validate(obj)
-            state = 'review' if o._sync_unsupported() or len(encode(obj)) > 262144 else 'pending'
-        except (ValueError,TypeError):
-            state = 'review'
+        state = 'review' if o._sync_unsupported() or not _sendable(encode(obj)) else 'pending'
         if previous:
             old = json.loads(previous.payload)
             base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options','subtotal','tax_amount','taxes','global_discount')}
@@ -419,6 +417,14 @@ class Order(models.Model):
         return queue.create(dict(origin=str(config),event=obj['event'],sale=o.uuid,
                           payload=encode(obj),state=state,order_id=o.id,
                           message='Unsupported sale' if state == 'review' else False))
+
+
+def _sendable(payload):
+    """Whether a stored sale payload passes the checks central applies on receipt."""
+    try:
+        return len(payload) <= 262144 and bool(validate(json.loads(payload)))
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return False
 
 
 class Sync(http.Controller):
@@ -497,7 +503,7 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'exact_copy':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
+        return request.make_json_response({'protocol':3,'exact_copy':True,'exact_sale':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
                                           'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items

@@ -108,7 +108,7 @@ def match_options(product, line):
     return selected
 
 
-def match_payment(methods, device, payment, *, allow_payout=False):
+def match_payment(methods, device, payment):
     key, kind = payment['key'], payment.get('kind')
     aliases = device.get('payments', {})
     name = aliases.get(key, key)
@@ -122,7 +122,7 @@ def match_payment(methods, device, payment, *, allow_payout=False):
                                    and not m.use_payment_terminal)
     if (len(matched) != 1 or matched.type not in ('cash', 'bank') or
             (kind and matched.type != kind) or matched.split_transactions or
-            matched.use_payment_terminal or (payment['amount'] < 0 and not allow_payout and not matched.is_cash_count)):
+            matched.use_payment_terminal):
         raise InvalidSale('Missing, ambiguous or unsupported payment method')
     return matched
 
@@ -195,8 +195,6 @@ def post_sale(env, device, sale):
         else:
             product = match_product(env, config.company_id, device, line)
         products.append(product)
-        if (line['unit'] < 0 and not order_discount) or not 0 <= line['discount'] <= 100:
-            raise InvalidSale('Invalid price or discount')
         # The till only queues a sale its own Odoo completed, so its line
         # amounts are copied as they are, the way Odoo's own POS saves them.
         if sale['v'] >= 5:
@@ -220,16 +218,18 @@ def post_sale(env, device, sale):
         )))
 
     # Payment lines, change and totals are copied exactly as the till saved
-    # them. A negative line on a sale is cash handed back, whether Odoo
-    # worked out the change or the cashier tapped the payment button again.
+    # them. A negative line on a sale is money handed back, whether Odoo
+    # worked out the change or the cashier tapped a payment button again,
+    # and it may be on any method the till used, card included.
     payments = []
     refund = sale['total'] < 0
     for payment in sale['payments']:
-        method = match_payment(session.payment_method_ids, device, payment, allow_payout=refund)
+        method = match_payment(session.payment_method_ids, device, payment)
         payments.append(Command.create(dict(
             payment_method_id=method.id, amount=payment['amount'],
             payment_date=payment.get('paid_utc', sale['sold_utc']),
-            is_change=not refund and payment['amount'] < 0,
+            # Odoo only marks cash lines as change.
+            is_change=not refund and payment['amount'] < 0 and method.type == 'cash',
         )))
     paid = sum(p['amount'] for p in sale['payments'])
     if 'amount_return' in sale:
