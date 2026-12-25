@@ -9,7 +9,7 @@ from odoo.tests import tagged
 from odoo import fields
 from odoo.addons.point_of_sale.tests.common import TestPoSCommon
 
-from ..protocol import encode, validate
+from ..protocol import encode, older_central_refuses, validate
 from ..cash import cash_signature, movement_id, receive_cash, validate_cash
 from ..posting import match_payment, InvalidSale
 from ..closing import capture_close, receive_close, validate_close, upload_close
@@ -355,8 +355,11 @@ class TestPosting(TestPoSCommon):
         self.sale.update(total=-28.75)
         payment = self.sale['payments'][0]
         payment['amount'] = -28.75
-        with self.assertRaises(ValueError):
-            validate(dict(self.sale, payments=[dict(payment, amount=1), dict(payment, amount=-29.75)]))
+        # Odoo accepts mixed refund lines; only older centrals refused them.
+        mixed = dict(self.sale, payments=[dict(payment, amount=1), dict(payment, amount=-29.75)])
+        validate(mixed)
+        self.assertTrue(older_central_refuses(mixed))
+        self.assertFalse(older_central_refuses(self.sale))
         validate(self.sale)
         result = self.receive()
         self.assertEqual(result['status'], 'posted', result)
@@ -376,10 +379,10 @@ class TestPosting(TestPoSCommon):
             with self.subTest(method=method.name), self.env.cr.savepoint() as case:
                 self.sale['payments'][0].update(key=method.name, kind=method.type, amount=-100)
                 validate(self.sale)
-                for bad in (dict(amount_return=100), dict(lines=[dict(line, unit=-100, qty=1)]),
+                for odd in (dict(amount_return=100), dict(lines=[dict(line, unit=-100, qty=1)]),
                             dict(lines=[dict(line, qty=0)])):
-                    with self.assertRaises(ValueError):
-                        validate(dict(self.sale, **bad))
+                    validate(dict(self.sale, **odd))
+                    self.assertTrue(older_central_refuses(dict(self.sale, **odd)))
                 opening = dict(self.opening(), cash=200)
                 self.assertEqual(self.queue._receive_opening(self.device, opening)['status'], 'opened')
                 session = self.config.current_session_id
@@ -435,14 +438,24 @@ class TestPosting(TestPoSCommon):
                 self.sale = dict(snapshot, shift=session.sync_source_shift)
                 validate(self.sale)
                 if not paid:
-                    for invalid in (dict(lines=[]), dict(amount_return=1), dict(total=-1),
-                                    dict(lines=[dict(self.sale['lines'][0], qty=-1)])):
+                    with self.assertRaises(ValueError):
+                        validate(dict(self.sale, lines=[]))
+                    # A sale that is not free needs at least one payment line.
+                    if not self.sale['payments']:
                         with self.assertRaises(ValueError):
-                            validate(dict(self.sale, **invalid))
+                            validate(dict(self.sale, total=-1))
+                    odds = [dict(amount_return=1), dict(lines=[dict(self.sale['lines'][0], qty=-1)])]
+                    if self.sale['payments']:
+                        odds.append(dict(total=-1))
+                    for odd in odds:
+                        validate(dict(self.sale, **odd))
+                        self.assertTrue(older_central_refuses(dict(self.sale, **odd)))
                     if self.sale['payments']:
                         payment = self.sale['payments'][0]
-                        with self.assertRaises(ValueError):
-                            validate(dict(self.sale, payments=[dict(payment, amount=1), dict(payment, amount=-1)]))
+                        odd = dict(self.sale, payments=[dict(payment, amount=1), dict(payment, amount=-1)])
+                        validate(odd)
+                        self.assertTrue(older_central_refuses(odd))
+                    self.assertFalse(older_central_refuses(self.sale))
                 self.assertEqual(self.receive()['status'], 'posted')
                 self.assertEqual(self.receive()['status'], 'duplicate')
                 self.assertEqual(session.order_ids.amount_paid, paid)
@@ -1132,9 +1145,11 @@ class TestPosting(TestPoSCommon):
         self._enable_global_discount()
         sale = self._discount_checkout([(self.tea, 1, 100, self.vat)], 100)
         self.assertEqual((sale['total'], sale['payments']), (0, []))
-        with self.assertRaises(ValueError):
-            validate(dict(sale, payments=[dict(key=self.cash_pm1.name, kind='cash', amount=0,
-                                               paid_utc=sale['sold_utc'])], amount_return=1))
+        odd = dict(sale, payments=[dict(key=self.cash_pm1.name, kind='cash', amount=0,
+                                        paid_utc=sale['sold_utc'])], amount_return=1)
+        validate(odd)
+        self.assertTrue(older_central_refuses(odd))
+        self.assertFalse(older_central_refuses(sale))
         self.sale = dict(sale, shift=self.pos_session.sync_source_shift)
         result = self.receive()
         self.assertEqual(result['status'], 'posted', result)
@@ -1146,13 +1161,18 @@ class TestPosting(TestPoSCommon):
         sale = self._discount_checkout([(self.tea, 1, 120, self.vat)], 10)
         product, discount = sale['lines']
         plain = {k: v for k, v in discount.items() if k != 'global_discount'}
-        for lines in ([product, dict(discount, global_discount=1)],
-                      [product, plain],
+        with self.assertRaises(ValueError):
+            validate(dict(sale, lines=[product, dict(discount, global_discount=1)]))
+        # Shapes Odoo's own discount button never makes. Validated as sent;
+        # only older centrals refused them.
+        for lines in ([product, plain],
                       [dict(product, global_discount=True), discount],
                       [product, dict(discount, qty=-1, amount=13.8)],
                       [product, dict(discount, discount=5)]):
-            with self.subTest(lines=lines), self.assertRaises(ValueError):
+            with self.subTest(lines=lines):
                 validate(dict(sale, lines=lines))
+                self.assertTrue(older_central_refuses(dict(sale, lines=lines)))
+        self.assertFalse(older_central_refuses(sale))
         self.sale = dict(sale, shift=self.pos_session.sync_source_shift)
         for change, reason in ((lambda: self.disc.write(dict(default_code='OTHER')), 'reference differs'),
                                (lambda: self.config.write(dict(discount_product_id=False)), 'not enabled')):
@@ -1265,6 +1285,64 @@ class TestPosting(TestPoSCommon):
         self.assertEqual((order.amount_total, order.amount_paid, order.amount_return), (80.5, 80.5, 0))
         self.assertEqual(sorted(order.payment_ids.mapped('amount')), [-19.5, 100])
         self.assertEqual(self.receive()['status'], 'duplicate')
+
+    def test_change_on_card_posts_as_sent(self):
+        # Paying Cash 210 for 150, then tapping Card: Odoo adds Card -60 and
+        # saves no change. The till accepted it, so central does too.
+        self.sale.update(v=4, amount_return=0, stock_times=[], payments=[
+            dict(key=self.cash_pm1.name, kind='cash', amount=210, paid_utc='2026-01-01 12:00:00'),
+            dict(key=self.bank_pm1.name, kind='bank', amount=-60, paid_utc='2026-01-01 12:00:20')])
+        self.sale['lines'][0].update(barcode='', name=self.tea.name, variant=[], options=[])
+        self.assertTrue(older_central_refuses(self.sale))
+        validate(self.sale)
+        result = self.receive()
+        self.assertEqual(result['status'], 'posted', result)
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.assertEqual((order.amount_total, order.amount_paid, order.amount_return), (150, 150, 0))
+        card = order.payment_ids.filtered(lambda p: p.payment_method_id == self.bank_pm1)
+        self.assertEqual((card.amount, card.is_change), (-60, False))
+
+    def test_sales_odoo_accepts_are_not_judged(self):
+        line = self.sale['lines'][0]
+        for change in (dict(qty=0, amount=0), dict(unit=-5, amount=-5), dict(discount=120, amount=-30)):
+            sale = dict(self.sale, lines=[dict(line, **change)])
+            validate(sale)
+            self.assertTrue(older_central_refuses(sale))
+        free = dict(self.sale, total=0, payments=[dict(key=self.cash_pm1.name, amount=10),
+                                                  dict(key=self.cash_pm1.name, amount=-10)])
+        validate(free)
+        self.assertTrue(older_central_refuses(free))
+        self.assertFalse(older_central_refuses(self.sale))
+
+    def test_held_sale_released_after_checks_removed(self):
+        self.sale.update(payments=[dict(key=self.cash_pm1.name, kind='cash', amount=210),
+                                   dict(key=self.bank_pm1.name, kind='bank', amount=-60)], v=2)
+        self.sale['lines'][0]['barcode'] = ''
+        result = self.receive()
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.queue.search([('order_id', '=', order.id)]).unlink()
+        row = order._queue_sale()
+        self.assertEqual(row.state, 'pending')
+        # An older till held this sale locally.
+        row.write(dict(state='review', message='Unsupported sale'))
+        flags = dict(protocol=3, pos_reference=True, transaction_times=True, sale_taxes=True, original_dates=True)
+        old = Mock(status_code=200, json=lambda: flags)
+        self.assertEqual(self._upload([old]), 0)
+        self.assertIn('18.0.22.0.0', row.message)
+        new = Mock(status_code=200, json=lambda: dict(flags, exact_sale=True))
+        ok = Mock(status_code=200, json=lambda: dict(status='posted', event=row.event, order_id=29))
+        self.assertEqual(self._upload([new, ok]), 1)
+        self.assertEqual((row.state, row.remote_order_id), ('sent', 29))
+
+    def test_sale_with_customer_stays_held(self):
+        result = self.receive()
+        order = self.env['pos.order'].browse(result['order_id'])
+        self.queue.search([('order_id', '=', order.id)]).unlink()
+        order.partner_id = self.env['res.partner'].create(dict(name='Held customer'))
+        row = order._queue_sale()
+        self.assertEqual((row.state, row.message), ('review', 'Unsupported sale'))
+        self.assertEqual(self._upload(AssertionError('Skipped local hold')), 0)
+        self.assertEqual(row.state, 'review')
 
     def test_line_and_total_figures_copied_as_sent(self):
         tax = self.env['account.tax'].create(dict(

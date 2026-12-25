@@ -167,20 +167,18 @@ def validate(obj):
                 raise ValueError('Unsupported payment type')
             if 'paid_utc' in row:
                 shift_time(row['paid_utc'])
-                if due >= 0 and number(row['amount']) < 0 and row['kind'] != 'cash':
-                    raise ValueError('Only cash change is supported')
             for name in fields[1:]:
                 number(row[name])
             result += number(row['amount'])
         return result
     due = number(obj['total'])
-    lines = total('lines',['key','qty','unit','discount','amount'])
-    paid = total('payments',['key','amount'])
+    total('lines',['key','qty','unit','discount','amount'])
+    total('payments',['key','amount'])
     if obj['v'] >= 4:
         validate_stock_times(obj['stock_times'], len(obj['lines']))
         if number(obj['amount_return']) < 0:
             raise ValueError('Invalid returned amount')
-    adjustment = number(obj['rounding'])
+    number(obj['rounding'])
     # Totals are not compared: the till only sends a sale its Odoo completed,
     # and central copies its amounts as they are.
     if obj['v'] == 6:
@@ -190,36 +188,36 @@ def validate(obj):
                 or type(rule['cash_only']) is not bool):
             raise ValueError('Invalid rounding rule')
         number(rule['step'])
+    # Quantities, prices, discounts, refunds, free sales and which payment
+    # method carries the change are not judged here either: Odoo already
+    # accepted them on the till, and central copies them.
+    return encode(obj)
+
+
+def older_central_refuses(obj):
+    """True when a central before POS Sync 18.0.22 would refuse this sale.
+
+    Those versions refused sales Odoo accepts: change on a card, free sales
+    with payments, unusual refunds, quantities, prices and discount lines.
+    The till waits for central's upgrade instead of sending them.
+    """
+    due, lines, payments = obj['total'], obj['lines'], obj['payments']
     def flagged(line):
         return line.get('global_discount') is True
-    discounts = [l for l in obj['lines'] if flagged(l)]
-    # Odoo adds one discount line per tax group at qty 1 and a negative price,
-    # and only when the order has something to discount. Any positive qty is
-    # accepted here: the till screen locks the line, and central recomputes
-    # every total, so qty 2 at half the price posts the same amounts.
-    if discounts and (len(discounts) == len(obj['lines']) or any(
-            l['qty'] <= 0 or l['unit'] >= 0 or l['discount'] != 0 or l['amount'] > 0
-            for l in discounts)):
-        raise ValueError('Invalid global discount')
-    if any(not l['qty'] or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
-           or (l['qty'] < 0 and l['amount'] > 0) for l in obj['lines']):
-        raise ValueError('Invalid quantity, price or discount')
-    has_return = any(l['qty'] < 0 for l in obj['lines'])
-    if has_return and (obj['v'] < 5 or due == 0):
-        raise ValueError('Refund requires signed totals and original taxes')
-    if due < 0 and (not has_return or paid >= 0 or obj.get('amount_return')
-                    or any(p['amount'] > 0 for p in obj['payments'])):
-        raise ValueError('Invalid refund payment')
-    # A free sale cannot disguise offsetting charges, refunds or change. The
-    # only accepted offset is a 100% order discount, and refunds are already
-    # rejected above for zero totals.
-    if due == 0 and (adjustment or obj.get('amount_return', 0)
-                     or any(p['amount'] != 0 for p in obj['payments'])
-                     or any((l['amount'] != 0 and not discounts)
-                            or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
-                            for l in obj['lines'])):
-        raise ValueError('Invalid free sale')
-    return encode(obj)
+    discounts = [l for l in lines if flagged(l)]
+    has_return = any(l['qty'] < 0 for l in lines)
+    return bool(
+        (due >= 0 and any(p['amount'] < 0 and p.get('kind') != 'cash' for p in payments))
+        or (discounts and (len(discounts) == len(lines) or any(
+            l['qty'] <= 0 or l['unit'] >= 0 or l['discount'] != 0 or l['amount'] > 0 for l in discounts)))
+        or any(not l['qty'] or (l['unit'] < 0 and not flagged(l)) or not 0 <= l['discount'] <= 100
+               or (l['qty'] < 0 and l['amount'] > 0) for l in lines)
+        or (has_return and (obj['v'] < 5 or due == 0))
+        or (due < 0 and (not has_return or sum(p['amount'] for p in payments) >= 0
+                         or obj.get('amount_return') or any(p['amount'] > 0 for p in payments)))
+        or (due == 0 and (obj.get('rounding') or obj.get('amount_return')
+                          or any(p['amount'] != 0 for p in payments)
+                          or any(l['amount'] != 0 for l in lines) and not discounts)))
 
 
 def receipt(existing, payload):

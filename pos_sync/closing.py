@@ -204,7 +204,7 @@ def _bank_diff_pairs(session, device, obj):
     """Central payment methods for the card differences the till confirmed."""
     pairs = defaultdict(float)
     for diff in obj.get('bank_diffs', []):
-        pairs[match_payment(session.payment_method_ids, device, diff, allow_payout=True).id] += diff['amount']
+        pairs[match_payment(session.payment_method_ids, device, diff).id] += diff['amount']
     return list(pairs.items())
 
 
