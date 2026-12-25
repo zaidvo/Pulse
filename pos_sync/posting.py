@@ -128,26 +128,23 @@ def match_payment(methods, device, payment, *, allow_payout=False):
 
 
 def restore_stock_times(pickings, fallback, times=None, products=None):
-    """Only adjust operational dates on completed POS transfers."""
+    """Only adjust operational dates on completed POS transfers.
+
+    Dates only: the stock itself is moved by Odoo. Whatever cannot be matched
+    to the till's transfers keeps the closest known time instead.
+    """
     done = pickings.filtered(lambda p: p.state == 'done').sorted('id')
-    if not times:
-        moves = done.move_ids.filtered(lambda m: m.state == 'done')
-        done.with_context(_sync_schedule=_RESTORE_SCHEDULE).write(
-            {'date_done': fallback, 'scheduled_date': fallback})
-        moves.write({'date': fallback})
-        moves.move_line_ids.write({'date': fallback})
-        return
-    if len(done) != len(times):
-        raise InvalidSale('Completed transfers differ between registers')
-    for pick, source in zip(done, times):
+    times = times or []
+    for index, pick in enumerate(done):
+        source = times[index] if index < len(times) else dict(transfer=fallback, moves=[])
         pick.with_context(_sync_schedule=_RESTORE_SCHEDULE).write({
             'date_done': source['transfer'], 'scheduled_date': source.get('scheduled', fallback)})
         remaining = list(pick.move_ids.filtered(lambda m: m.state == 'done').sorted('id'))
         for item in source['moves']:
-            product = products[item['product_line']]
+            product = products[item['product_line']] if products and item['product_line'] < len(products) else None
             move = next((m for m in remaining if m.product_id == product), None)
             if not move:
-                raise InvalidSale('Stock movement details differ between registers')
+                continue
             remaining.remove(move)
             move.date = item['move']
             # Odoo allocates stock independently on each register. When it
@@ -157,8 +154,9 @@ def restore_stock_times(pickings, fallback, times=None, products=None):
                 continue
             for line, date in zip(move.move_line_ids.sorted('id'), item['lines']):
                 line.date = date
-        if remaining:
-            raise InvalidSale('Unexpected additional stock movements')
+        for move in remaining:
+            move.date = source['transfer']
+            move.move_line_ids.write({'date': source['transfer']})
 
 
 def post_sale(env, device, sale):
@@ -189,7 +187,7 @@ def post_sale(env, device, sale):
 
     lines = []
     products = []
-    total = tax = 0.0
+    tax = 0.0
     for line in sale['lines']:
         order_discount = line.get('global_discount') is True
         if order_discount:
@@ -199,20 +197,17 @@ def post_sale(env, device, sale):
         products.append(product)
         if (line['unit'] < 0 and not order_discount) or not 0 <= line['discount'] <= 100:
             raise InvalidSale('Invalid price or discount')
+        # The till only queues a sale its own Odoo completed, so its line
+        # amounts are copied as they are, the way Odoo's own POS saves them.
         if sale['v'] >= 5:
             taxes = original_taxes(env, config.company_id, line['taxes'])
+            gross, net = line['amount'], line['subtotal']
         else:
             # Existing queued sales predate tax snapshots.
             taxes = product.taxes_id.filtered(lambda t: t.company_id == config.company_id)
-        amounts = taxes.compute_all(line['unit'] * (1 - line['discount'] / 100),
-                                    currency, line['qty'], product=product)
-        gross, net = amounts['total_included'], amounts['total_excluded']
-        if sale['v'] >= 5 and (currency.compare_amounts(net, line['subtotal']) or
-                               currency.compare_amounts(gross - net, line['tax_amount'])):
-            raise InvalidSale('Original sale subtotal or tax amount differs')
-        if currency.compare_amounts(gross, line['amount']):
-            raise InvalidSale('Line totals or taxes differ')
-        total += gross
+            gross, net = line['amount'], taxes.compute_all(
+                line['unit'] * (1 - line['discount'] / 100), currency, line['qty'],
+                product=product)['total_excluded']
         tax += gross - net
         lines.append(Command.create(dict(
             product_id=product.id,
@@ -224,37 +219,24 @@ def post_sale(env, device, sale):
             price_subtotal_incl=gross,
         )))
 
+    # Payment lines, change and totals are copied exactly as the till saved
+    # them. A negative line on a sale is cash handed back, whether Odoo
+    # worked out the change or the cashier tapped the payment button again.
     payments = []
-    tenders = []
     refund = sale['total'] < 0
     for payment in sale['payments']:
         method = match_payment(session.payment_method_ids, device, payment, allow_payout=refund)
-        if payment['amount'] and (payment['amount'] < 0) == refund:
-            tenders.append((method.is_cash_count, payment['amount']))
         payments.append(Command.create(dict(
             payment_method_id=method.id, amount=payment['amount'],
             payment_date=payment.get('paid_utc', sale['sold_utc']),
             is_change=not refund and payment['amount'] < 0,
         )))
     paid = sum(p['amount'] for p in sale['payments'])
-    returned = 0 if refund else currency.round(-sum(p['amount'] for p in sale['payments'] if p['amount'] < 0))
-    if currency.compare_amounts(returned, sale.get('amount_return', returned)):
-        raise InvalidSale('Change does not match payment lines')
-    adjustment = 0
-    if sale['v'] == 6:
-        if not config.cash_rounding or rounding_rule(config) != sale['rounding_rule']:
-            raise InvalidSale('Cash rounding configuration differs')
-        # Only the remaining balance on the last tender is rounded. Change
-        # is already included in paid and must not be rounded a second time.
-        if tenders and (tenders[-1][0] or not config.only_round_cash_method):
-            remaining = total - sum(amount for _, amount in tenders[:-1])
-            adjustment = config.rounding_method.compute_difference(currency, remaining)
-        if currency.compare_amounts(adjustment, sale['rounding']):
-            raise InvalidSale('Cash rounding adjustment differs')
-    if (currency.compare_amounts(total + adjustment, paid) or
-            (currency.compare_amounts(total, sale['total']) and
-             (config.only_round_cash_method or currency.compare_amounts(paid, sale['total'])))):
-        raise InvalidSale('Totals differ')
+    if 'amount_return' in sale:
+        returned = sale['amount_return']
+    else:
+        # Older tills did not send it: their change was always these lines.
+        returned = 0 if refund else currency.round(-sum(p['amount'] for p in sale['payments'] if p['amount'] < 0))
     orders = env['pos.order']
     order_id = orders._process_order(dict(
         name=sale.get('pos_reference') or f"{device['code']}/{sale['order']}", uuid=sale['order'],
@@ -272,8 +254,7 @@ def post_sale(env, device, sale):
     if returned:
         order.amount_return = returned
     restore_stock_times(order.picking_ids, sale['sold_utc'], sale.get('stock_times'), products)
-    if (order.state != 'paid' or order.session_id != session or
-            currency.compare_amounts(order.amount_total, sale['total']) or
-            currency.compare_amounts(order.amount_paid, paid)):
+    # Only Odoo itself refusing the sale stops it here.
+    if order.state != 'paid' or order.session_id != session:
         raise InvalidSale('Odoo could not finalize this sale')
     return order

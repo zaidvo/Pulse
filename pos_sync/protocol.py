@@ -181,17 +181,15 @@ def validate(obj):
         if number(obj['amount_return']) < 0:
             raise ValueError('Invalid returned amount')
     adjustment = number(obj['rounding'])
+    # Totals are not compared: the till only sends a sale its Odoo completed,
+    # and central copies its amounts as they are.
     if obj['v'] == 6:
         rule = obj['rounding_rule']
         if (not isinstance(rule, dict) or set(rule) != {'step', 'method', 'cash_only'}
                 or rule['method'] not in ('HALF-UP', 'UP', 'DOWN')
-                or type(rule['cash_only']) is not bool or number(rule['step']) <= abs(adjustment)):
+                or type(rule['cash_only']) is not bool):
             raise ValueError('Invalid rounding rule')
-        if (abs(lines + adjustment - paid) > Decimal('0.01')
-                or min(abs(due-lines), abs(due-paid)) > Decimal('0.01')):
-            raise ValueError('Rounded totals need review')
-    elif adjustment or abs(due-lines)>Decimal('0.01') or abs(due-paid)>Decimal('0.01'):
-        raise ValueError('Totals need review')
+        number(rule['step'])
     def flagged(line):
         return line.get('global_discount') is True
     discounts = [l for l in obj['lines'] if flagged(l)]

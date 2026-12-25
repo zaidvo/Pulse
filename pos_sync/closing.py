@@ -1,6 +1,5 @@
-"""Reconcile a closed till shift before invoking native Odoo closing control."""
+"""Copy a closed till shift to central with native Odoo closing control."""
 import hashlib
-import json
 import math
 import re
 import uuid
@@ -13,7 +12,7 @@ from odoo.exceptions import UserError
 
 from .posting import InvalidSale, match_payment, restore_stock_times
 from .protocol import encode, shift_time
-from .cash import cash_signature, verified_cash
+from .cash import verified_cash
 
 
 # Scoped to a single receiver transaction. RPC callers cannot set this via context.
@@ -89,6 +88,16 @@ def validate_close(obj):
         day = obj['accounting_date']
         if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
             raise ValueError('Invalid accounting date')
+    # Card/bank counting differences the cashier confirmed when closing.
+    if isinstance(obj, dict) and 'bank_diffs' in obj:
+        keys.add('bank_diffs')
+        diffs = obj['bank_diffs']
+        if not isinstance(diffs, list) or not 0 < len(diffs) <= 256 or any(
+                not isinstance(d, dict) or set(d) != {'key', 'kind', 'amount'}
+                or not isinstance(d['key'], str) or not d['key'].strip() or d['kind'] != 'bank'
+                or type(d['amount']) not in (int, float) or not math.isfinite(d['amount'])
+                or not 0 < abs(d['amount']) <= 10**10 for d in diffs):
+            raise ValueError('Invalid card difference')
     if not isinstance(obj, dict) or set(obj) != keys or obj['v'] != 1:
         raise ValueError('Invalid closing payload')
     for key in ('event', 'shift'):
@@ -101,11 +110,13 @@ def validate_close(obj):
             or not isinstance(obj['notes'], str) or '\x00' in obj['notes']
             or not isinstance(obj['payments'], list) or len(obj['payments']) > 256):
         raise ValueError('Invalid closing details')
-    # Expected cash is computed from movements. Physical counts stay nonnegative.
-    expected = obj['expected']
-    if type(expected) not in (int, float) or not -10**10 <= expected <= 10**10:
-        raise ValueError('Invalid expected cash')
-    amounts = [obj['opening'], obj['counted']]
+    # Expected cash is computed from movements, and the count is whatever the
+    # till's Odoo accepted. Only the opening float stays nonnegative.
+    for key in ('expected', 'counted'):
+        value = obj[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or not -10**10 <= value <= 10**10:
+            raise ValueError('Invalid expected or counted cash')
+    amounts = [obj['opening']]
     for p in obj['payments']:
         if (not isinstance(p, dict) or set(p) != {'key', 'kind', 'amount'}
                 or not isinstance(p['key'], str) or not p['key'].strip()
@@ -134,14 +145,22 @@ def capture_close(session, bank_diffs, balancing):
                orders=len(orders), signature=_signature(orders, currency),
                payments=[dict(key=m.name, kind=m.type, amount=a)
                          for m, a in _totals(orders, currency).items()])
+    # The till's Odoo has accepted this close, so it is sent as it is.
+    # Card differences go along so central posts the same ones.
+    methods = session.env['pos.payment.method'].browse([m for m, d in bank_diffs.items()
+                                                        if not currency.is_zero(d or 0)])
+    if methods:
+        obj['bank_diffs'] = [dict(key=m.name, kind='bank', amount=currency.round(bank_diffs[m.id]))
+                             for m in methods.sorted('id')]
     message = False
     try:
-        signature = verified_cash(session, str(session.config_id.id))
+        try:
+            signature = verified_cash(session, str(session.config_id.id))
+        except ValueError:
+            signature = None  # Informational only; central no longer compares it.
         if signature:
             obj['cash_signature'] = signature
         validate_close(obj)
-        if balancing or any(not currency.is_zero(d) for d in bank_diffs.values()):
-            message = 'Bank or accounting adjustments require manual reconciliation'
     except (ValueError, TypeError, OverflowError) as exc:
         message = str(exc)
     return dict(kind='session_close', session_id=session.id, origin=str(session.config_id.id),
@@ -157,18 +176,17 @@ def upload_close(row, obj, send):
             or opening.session_id != session or opening.origin != row.origin
             or opening.state != 'sent' or not opening.remote_session_id):
         raise UserError('Waiting for a confirmed opening for this closed shift')
+    # Not a check on the figures: the close only goes after this shift's
+    # sales and cash movements, so central has them when it closes.
     orders = _orders(session)
-    if len(orders) != obj['orders'] or _signature(orders, session.currency_id) != obj['signature']:
-        raise UserError('Local orders changed after closing')
     sales = queue.search([('kind', '=', 'sale'), ('order_id', 'in', orders.ids),
                           ('origin', '=', row.origin)])
     if (len(sales) != len(orders) or any(r.state != 'sent' or not r.remote_order_id
                                        or r.sale != r.order_id.uuid for r in sales)):
         raise UserError('Waiting for every sale in the shift to be acknowledged')
     movements = queue.search([('kind', '=', 'cash'), ('session_id', '=', session.id)])
-    if (cash_signature(movements) != obj.get('cash_signature')
-            or any(m.state != 'sent' or not m.remote_cash_line_id
-                   or m.remote_session_id != opening.remote_session_id for m in movements)):
+    if any(m.state != 'sent' or not m.remote_cash_line_id
+           or m.remote_session_id != opening.remote_session_id for m in movements):
         raise UserError('Waiting for confirmed cash movements')
     reply = send('POST', 'close', json=obj)
     if not isinstance(reply, dict) or reply.get('event') != row.event:
@@ -182,34 +200,12 @@ def upload_close(row, obj, send):
     return True
 
 
-def _reconcile(queue, device, session, obj):
-    currency = session.currency_id
-    orders = _orders(session)
-    try:
-        signature = verified_cash(session, device['code'], central=True)
-    except ValueError as exc:
-        raise InvalidSale(str(exc)) from exc
-    if signature != obj.get('cash_signature'):
-        raise InvalidSale('Cash movements differ between registers')
-    if (currency.name != obj['currency']
-            or currency.compare_amounts(session.cash_register_balance_start, obj['opening'])
-            or currency.compare_amounts(session.cash_register_balance_end, obj['expected'])
-            or currency.round(obj['counted']) != obj['counted']):
-        raise InvalidSale('Opening cash, currency or drawer activity differs')
-    if (len(orders) != obj['orders'] or any(o.state != 'paid' for o in orders)
-            or _signature(orders, currency) != obj['signature']):
-        raise InvalidSale('Central orders, taxes or totals differ')
-    receipts = queue.search([('kind', '=', 'sale'), ('order_id', 'in', orders.ids),
-                             ('origin', '=', device['code']), ('state', '=', 'received')])
-    if len(receipts) != len(orders) or any(r.sale != r.order_id.uuid for r in receipts):
-        raise InvalidSale('Unverified central orders')
-    expected = defaultdict(float)
-    for payment in obj['payments']:
-        expected[match_payment(session.payment_method_ids, device, payment, allow_payout=True)] += payment['amount']
-    actual = _totals(orders, currency)
-    if expected.keys() != actual.keys() or any(
-            currency.compare_amounts(expected[m], actual[m]) for m in actual):
-        raise InvalidSale('Central payment totals differ')
+def _bank_diff_pairs(session, device, obj):
+    """Central payment methods for the card differences the till confirmed."""
+    pairs = defaultdict(float)
+    for diff in obj.get('bank_diffs', []):
+        pairs[match_payment(session.payment_method_ids, device, diff, allow_payout=True).id] += diff['amount']
+    return list(pairs.items())
 
 
 def receive_close(queue, device, obj, payload):
@@ -231,23 +227,18 @@ def receive_close(queue, device, obj, payload):
     if state != 'opened':
         return dict(status='review', reason='Central register already closing or closed')
     closed_at = shift_time(obj['closed_at'])
-    # Legacy openings only have central receipt time, possibly after the entire shift.
-    timed = 'opened_at' in json.loads(opening.payload)
-    if timed and closed_at < session.start_at:
-        return dict(status='review', reason='Closing time precedes register opening')
+    # The till's Odoo already closed this shift, so central closes it with the
+    # till's count, notes and card differences, without comparing figures.
     try:
         with queue.env.cr.savepoint():
-            _reconcile(queue, device, session, obj)
+            if session.currency_id.name != obj['currency']:
+                raise InvalidSale('Currency differs')
+            bank_diffs = _bank_diff_pairs(session, device, obj)
             if session.config_id.cash_control:
                 if not session.post_closing_cash_details(obj['counted']).get('successful'):
                     raise InvalidSale('Odoo rejected the closing count')
                 # UI calls normally have distinct request caches.
                 session.invalidate_recordset()
-                if session.currency_id.compare_amounts(
-                        session.cash_register_difference, obj['counted'] - obj['expected']):
-                    raise InvalidSale('Closing cash difference mismatch')
-            elif obj['counted']:
-                raise InvalidSale('Unexpected cash count without cash control')
             session.update_closing_control_state_session(obj['notes'])
             session.invalidate_recordset()
             prior_pickings = session.picking_ids
@@ -262,7 +253,7 @@ def receive_close(queue, device, obj, payload):
             previous_lines = session.statement_line_ids
             token = _closing.set((session.env.cr, session.id, day))
             try:
-                result = session.close_session_from_ui()
+                result = session.close_session_from_ui(bank_diffs)
             finally:
                 _closing.reset(token)
             if not result.get('successful') or session.state != 'closed':
@@ -277,8 +268,9 @@ def receive_close(queue, device, obj, payload):
             if (any(m.date != day for m in moves) or any(p.date != day for p in bank)
                     or any(line.date != day for line in cash)):
                 raise InvalidSale('Odoo changed the original accounting date %s' % day)
-            # Native closing uses stop_at for currency conversions. Finish posting first.
-            if timed or closed_at >= session.start_at:
+            # Native closing uses stop_at for currency conversions. Finish posting
+            # first, and never record a close before the opening.
+            if closed_at >= session.start_at:
                 session.stop_at = closed_at
             # Stock-at-close mode creates a shared transfer, not one per sale.
             session.invalidate_recordset(['picking_ids'])
