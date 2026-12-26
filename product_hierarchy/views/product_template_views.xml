@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="product_template_form_view_hierarchy" model="ir.ui.view">
+        <field name="name">product.template.form.product.hierarchy</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@name='internal_notes']" position="before">
+                <group name="product_hierarchy" string="Product Hierarchy">
+                    <group>
+                        <field name="division_id" options="{'no_create': True}"/>
+                        <field name="department_id" options="{'no_create': True}"/>
+                    </group>
+                    <group>
+                        <field name="custom_category_id" options="{'no_create': True}"/>
+                        <field name="subcategory_id" options="{'no_create': True}"/>
+                    </group>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="product_template_tree_view_hierarchy" model="ir.ui.view">
+        <field name="name">product.template.list.product.hierarchy</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_tree_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='categ_id']" position="after">
+                <field name="division_id" optional="hide"/>
+                <field name="department_id" optional="hide"/>
+                <field name="custom_category_id" optional="hide"/>
+                <field name="subcategory_id" optional="hide"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="product_template_search_view_hierarchy" model="ir.ui.view">
+        <field name="name">product.template.search.product.hierarchy</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_search_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='categ_id']" position="after">
+                <field name="division_id"/>
+                <field name="department_id"/>
+                <field name="custom_category_id"/>
+                <field name="subcategory_id"/>
+            </xpath>
+            <xpath expr="//group/filter[@name='categ_id']" position="after">
+                <filter string="Product Division" name="group_by_division" context="{'group_by': 'division_id'}"/>
+                <filter string="Product Department" name="group_by_department" context="{'group_by': 'department_id'}"/>
+                <filter string="Product Category (Hierarchy)" name="group_by_custom_category" context="{'group_by': 'custom_category_id'}"/>
+                <filter string="Product Subcategory" name="group_by_subcategory" context="{'group_by': 'subcategory_id'}"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

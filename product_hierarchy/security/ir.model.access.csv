@@ -1,0 +1,9 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_product_division_user,product.division user,model_product_division,base.group_user,1,0,0,0
+access_product_division_manager,product.division manager,model_product_division,stock.group_stock_manager,1,1,1,1
+access_product_department_user,product.department user,model_product_department,base.group_user,1,0,0,0
+access_product_department_manager,product.department manager,model_product_department,stock.group_stock_manager,1,1,1,1
+access_product_custom_category_user,product.custom.category user,model_product_custom_category,base.group_user,1,0,0,0
+access_product_custom_category_manager,product.custom.category manager,model_product_custom_category,stock.group_stock_manager,1,1,1,1
+access_product_subcategory_user,product.subcategory user,model_product_subcategory,base.group_user,1,0,0,0
+access_product_subcategory_manager,product.subcategory manager,model_product_subcategory,stock.group_stock_manager,1,1,1,1
