@@ -110,8 +110,8 @@ def validate_close(obj):
             or not isinstance(obj['notes'], str) or '\x00' in obj['notes']
             or not isinstance(obj['payments'], list) or len(obj['payments']) > 256):
         raise ValueError('Invalid closing details')
-    # Expected cash is computed from movements, and the count is whatever the
-    # till's Odoo accepted. Only the opening float stays nonnegative.
+    # Expected cash, the count and the opening float are whatever the till's
+    # Odoo accepted. Odoo opens with the last count, which may be negative.
     for key in ('expected', 'counted'):
         value = obj[key]
         if type(value) not in (int, float) or not math.isfinite(value) or not -10**10 <= value <= 10**10:
@@ -126,7 +126,7 @@ def validate_close(obj):
         net = p['amount']
         if type(net) not in (int, float) or not -10**10 <= net <= 10**10:
             raise ValueError('Invalid closing payment total')
-    if any(type(n) not in (int, float) or not math.isfinite(n) or not 0 <= n <= 10**10 for n in amounts):
+    if any(type(n) not in (int, float) or not math.isfinite(n) or not -10**10 <= n <= 10**10 for n in amounts):
         raise ValueError('Invalid closing amounts')
     payload = encode(obj)
     if len(payload) > 262144:

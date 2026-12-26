@@ -72,7 +72,6 @@ def matches(session, line, obj):
     return (len(line) == 1 and line.pos_session_id == session
             and line.journal_id == session.cash_journal_id and line.move_id.state == 'posted'
             and session.currency_id.name == obj['currency']
-            and session.currency_id.round(amount) == amount
             and not session.currency_id.compare_amounts(line.amount, amount)
             and (line.payment_ref == '-'.join([session.name, obj['label'], obj['reason']])
                  if 'label' in obj else (line.payment_ref or '').endswith('-' + obj['reason'])))
@@ -81,6 +80,10 @@ def matches(session, line, obj):
 def capture_cash(session, line, direction, amount, reason, label):
     if len(line) != 1:
         raise UserError('Could not identify the cash movement')
+    # Send exactly what Odoo booked: the amount as stored (Odoo keeps typed
+    # decimals such as 12.345), and a negative Cash Out puts money in.
+    booked = line.amount
+    direction, amount = ('in' if booked > 0 else 'out'), abs(booked)
     obj = dict(v=3, label=label, shift=session.pilot_shift, source_line=line.id,
                business_date=fields.Date.to_string(line.date),
                event=movement_id(session.pilot_shift, line.id), currency=session.currency_id.name,
@@ -137,8 +140,7 @@ def receive_cash(queue, device, obj, payload):
                 and old.payload == payload and matches(session, old.cash_line_id, obj)):
             return dict(status='duplicate', session_id=session.id, line_id=old.cash_line_id.id)
         return dict(status='conflict')
-    if (state != 'opened' or not session.cash_journal_id or session.currency_id.name != obj['currency']
-            or session.currency_id.round(obj['amount']) != obj['amount']):
+    if state != 'opened' or not session.cash_journal_id or session.currency_id.name != obj['currency']:
         return dict(status='review', reason='Check register state, cash journal and currency')
     try:
         with queue.env.cr.savepoint():
