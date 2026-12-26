@@ -3,7 +3,7 @@
     'summary': 'Simplify till controls, hide price changes, payment edits and email receipts, '
                'remove cart lines, '
                'and record an optional customer name and phone on each order',
-    'version': '18.0.3.0.0',
+    'version': '18.0.3.1.0',
     'license': 'LGPL-3',
     'depends': ['point_of_sale'],
     'data': [

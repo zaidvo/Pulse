@@ -1,20 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
     <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
-        <xpath expr="//div[hasclass('pos-topheader')]" position="after">
-            <div t-if="tillStatus.data.sales or tillStatus.error"
-                 class="d-flex align-items-center flex-wrap gap-2 px-2 py-1 bg-white border-bottom">
-                <span t-if="tillStatus.error" class="text-danger small" role="status">Sync status unavailable. Check local Odoo.</span>
-                <t t-else="" t-foreach="Object.keys(tillStatus.data)" t-as="key" t-key="key">
-                    <t t-set="item" t-value="tillStatus.data[key]"/>
-                    <button class="btn btn-sm rounded-pill px-3" t-att-class="'btn-outline-' + item.tone"
-                            t-att-title="item.hint" t-on-click="() => this.openSyncDetails(key)">
-                        <span t-esc="key === 'sales' ? '↑ Sales' : '↓ Catalog'"/> · <strong t-esc="item.label"/>
-                        <span t-if="item.count" class="ms-1" t-esc="item.count"/>
-                        <i class="fa fa-angle-right ms-2"/>
-                    </button>
+        <!-- One button beside the menu; its colour is the worst status. -->
+        <xpath expr="//div[hasclass('status-buttons')]/CashierName" position="before">
+            <Dropdown t-if="tillStatus.data.sales or tillStatus.error">
+                <button class="btn btn-light btn-lg lh-lg position-relative pos-sync-button"
+                        t-att-title="tillStatus.error ? 'Sync status unavailable' : 'Sync status'"
+                        t-att-aria-label="tillStatus.error ? 'Sync status unavailable' : 'Sync status'">
+                    <i class="fa fa-fw fa-lg fa-exchange" t-att-class="'text-' + syncTone"/>
+                    <span t-if="syncCount" class="badge rounded-pill position-absolute top-0 end-0"
+                          t-att-class="'text-bg-' + syncTone" t-esc="syncCount"/>
+                </button>
+                <t t-set-slot="content">
+                    <div class="p-2">
+                        <div t-if="tillStatus.error" class="dropdown-item-text text-danger" role="status">Sync status unavailable. Check local Odoo.</div>
+                        <t t-else="" t-foreach="Object.keys(tillStatus.data)" t-as="key" t-key="key">
+                            <t t-set="item" t-value="tillStatus.data[key]"/>
+                            <DropdownItem onSelected="() => this.openSyncDetails(key)">
+                                <span t-att-title="item.hint">
+                                    <i class="fa fa-circle me-2" t-att-class="'text-' + item.tone"/>
+                                    <span t-esc="key === 'sales' ? '↑ Sales' : '↓ Catalog'"/> · <strong t-esc="item.label"/>
+                                    <span t-if="item.count" class="ms-1" t-esc="item.count"/>
+                                </span>
+                            </DropdownItem>
+                        </t>
+                    </div>
                 </t>
-            </div>
+            </Dropdown>
         </xpath>
     </t>
     <t t-name="pos_sync.Details">

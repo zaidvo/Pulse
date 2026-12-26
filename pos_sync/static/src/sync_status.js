@@ -73,6 +73,16 @@ patch(Navbar.prototype, {
             window.removeEventListener("focus", check);
         });
     },
+    get syncTone() {
+        if (this.tillStatus.error) {
+            return "danger";
+        }
+        const tones = Object.values(this.tillStatus.data).map((item) => item.tone);
+        return ["danger", "warning"].find((tone) => tones.includes(tone)) || "success";
+    },
+    get syncCount() {
+        return Object.values(this.tillStatus.data).reduce((sum, item) => sum + (item.count || 0), 0);
+    },
     openSyncDetails(channel) {
         this.syncDialog.add(SyncDetails, { channel, configId: this.pos.config.id });
     },
