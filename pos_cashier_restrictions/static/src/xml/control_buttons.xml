@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
+    <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
+        <!-- No Odoo logo in the header, on any register. -->
+        <xpath expr="//img[hasclass('pos-logo')]" position="replace"/>
+    </t>
     <t t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
         <xpath expr="//OrderlineNoteButton[@label='internalNoteLabel()']" position="attributes">
             <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
