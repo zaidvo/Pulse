@@ -49,7 +49,8 @@ def validate_opening(obj):
             or obj['event'] != shift or not isinstance(obj['currency'], str)
             or not re.fullmatch('[A-Z]{3}', obj['currency'])
             or type(obj['cash_control']) is not bool
-            or type(obj['cash']) not in (float, int) or not 0 <= obj['cash'] <= 10**10
+            # Odoo opens with the last count, which may be negative.
+            or type(obj['cash']) not in (float, int) or not -10**10 <= obj['cash'] <= 10**10
             or (not obj['cash_control'] and obj['cash'] != 0)
             or not isinstance(obj['notes'], str) or '\x00' in obj['notes']):
         raise ValueError('Invalid opening details')

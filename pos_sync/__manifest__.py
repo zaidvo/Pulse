@@ -1,7 +1,7 @@
 {
     'name': 'POS Sync | Retail pilot',
     'description': 'Upload local retail sales to a central Odoo POS session.',
-    'version': '18.0.22.0.0',
+    'version': '18.0.23.0.0',
     'assets': {
         'point_of_sale._assets_pos': [
             'pos_sync/static/src/receipt_code.js',

@@ -485,7 +485,8 @@ class TestPosting(TestPoSCommon):
         self.assertEqual(self.queue._receive_opening(self.device, opening)['status'], 'opened')
         self.assertEqual(receive_cash(self.queue, self.device, cash, validate_cash(cash))['status'], 'posted')
         validate_close(dict(closing, counted=-1))
-        for invalid in (dict(opening=-1), dict(counted=float('inf')), dict(expected=False),
+        validate_close(dict(closing, opening=-1))
+        for invalid in (dict(counted=float('inf')), dict(expected=False),
                         dict(expected=-10**11), dict(expected=float('nan'))):
             with self.assertRaises(ValueError):
                 validate_close(dict(closing, **invalid))
@@ -493,6 +494,70 @@ class TestPosting(TestPoSCommon):
         self.assertEqual(self.send_close(closing)['status'], 'closed')
         self.assertEqual(session.cash_register_difference, 480)
         self.assertEqual(self.send_close(closing)['status'], 'duplicate')
+
+    def test_negative_opening_and_booked_cash_amounts(self):
+        # A negative count becomes the next opening float in Odoo. Cash moves
+        # are sent as Odoo stored them: typed decimals kept, and a negative Cash Out is money in.
+        self.close_empty()
+        with self.env.cr.savepoint() as till:
+            with patch.dict(os.environ, POS_SYNC_ROLE='till', POS_SYNC_CONFIG=str(self.config.id)):
+                session = self.open_new_session(-10)
+                session.try_cash_in_out('out', 12.345, 'Rounded', {'translatedType': 'out'})
+                session.try_cash_in_out('out', -50, 'Negative out', {'translatedType': 'out'})
+                session.post_closing_cash_details(-20)
+                session.invalidate_recordset()
+                session.update_closing_control_state_session('Test')
+                self.assertTrue(session.close_session_from_ui()['successful'])
+                rows = self.queue.search([('session_id', '=', session.id)], order='id')
+                self.assertEqual(rows.mapped('state'), ['pending'] * 4, rows.mapped('message'))
+                opening, rounded, negative, closing = [json.loads(row.payload) for row in rows]
+                self.assertEqual(opening['cash'], -10)
+                self.assertEqual((rounded['direction'], rounded['amount']), ('out', 12.345))
+                self.assertEqual((negative['direction'], negative['amount']), ('in', 50))
+                self.assertEqual((closing['opening'], closing['counted']), (-10, -20))
+            till.rollback()
+        result = self.queue._receive_opening(self.device, opening)
+        self.assertEqual(result['status'], 'opened', result)
+        session = self.config.current_session_id
+        self.assertEqual(session.cash_register_balance_start, -10)
+        for cash in (rounded, negative):
+            self.assertEqual(receive_cash(self.queue, self.device, cash, validate_cash(cash))['status'], 'posted')
+        self.assertEqual(sorted(session.statement_line_ids.mapped('amount')), [-12.345, 50])
+        result = self.send_close(closing)
+        self.assertEqual(result['status'], 'closed', result)
+        self.assertEqual(session.cash_register_balance_end_real, -20)
+
+    def test_held_negative_opening_released_after_upgrade(self):
+        self.close_empty()
+        shift = str(uuid4())
+        data = dict(self.opening(), event=shift, shift=shift, cash=-10)
+        row = self.queue.create(dict(kind='session_open', origin=str(self.config.id), event=shift,
+                                     session_id=self.pos_session.id, payload=encode(data),
+                                     state='review', message='Invalid opening details'))
+        flags = dict(protocol=3, session_open=True, session_times=True)
+        old = Mock(status_code=200, json=lambda: flags)
+        self.assertEqual(self._upload([old]), 0)
+        self.assertEqual(row.state, 'pending')
+        self.assertIn('18.0.23.0.0', row.message)
+        new = Mock(status_code=200, json=lambda: dict(flags, negative_opening=True))
+        opened = Mock(status_code=200, json=lambda: dict(event=shift, status='opened', session_id=7))
+        self._upload([new, opened])
+        self.assertEqual((row.state, row.remote_session_id), ('sent', 7))
+
+    def test_unrounded_cash_waits_for_central_upgrade(self):
+        self.close_empty()
+        with patch.dict(os.environ, POS_SYNC_ROLE='till', POS_SYNC_CONFIG=str(self.config.id)):
+            session = self.open_new_session(0)
+            session.try_cash_in_out('out', 12.345, 'Typed', {'translatedType': 'out'})
+        opening, cash = self.queue.search([('session_id', '=', session.id)], order='id')
+        flags = dict(protocol=3, session_open=True, session_times=True, cash_move=True,
+                     cash_label=True, transaction_times=True, original_dates=True)
+        shift = json.loads(opening.payload)['shift']
+        old = Mock(status_code=200, json=lambda: flags)
+        opened = Mock(status_code=200, json=lambda: dict(event=shift, status='opened', session_id=7))
+        self._upload([old, opened])
+        self.assertEqual((opening.state, cash.state), ('sent', 'pending'))
+        self.assertIn('18.0.23.0.0', cash.message)
 
     def test_cash_replay_and_reconciliation(self):
         session, data = self.make_close()

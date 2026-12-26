@@ -55,7 +55,7 @@ class Shift(models.Model):
                 str(s.config_id.id) == os.getenv('POS_SYNC_CONFIG') for s in self):
             return native(_type, amount, reason, extras)
         self.ensure_one()
-        if self.rescue or _type not in ('in', 'out') or type(amount) not in (int, float) or amount <= 0:
+        if self.rescue or _type not in ('in', 'out') or type(amount) not in (int, float):
             raise UserError('Invalid cash movement or rescue register')
         self.flush_recordset(['state'])
         self.env.cr.execute('SELECT state FROM pos_session WHERE id=%s FOR UPDATE', [self.id])
@@ -152,6 +152,9 @@ class Queue(models.Model):
         for row in rows:
             if time.monotonic() - start > 30:
                 break
+            if row.state == 'review' and row.kind == 'session_open' and _valid_opening(row.payload):
+                # Openings held for checks since removed (a negative float).
+                row.write(dict(state='pending', message=False))
             if row.state == 'review':
                 # Retry a held or rejected sale once it passes today's checks.
                 # Sales an older till held only for checks since removed are
@@ -198,10 +201,15 @@ class Queue(models.Model):
                 if row.kind == 'cash':
                     if info.get('cash_move') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.8.0.0')
+                    if (row.session_id.currency_id.round(payload['amount']) != payload['amount']
+                            and info.get('negative_opening') is not True):
+                        raise UserError('Waiting for central POS Sync upgrade to 18.0.23.0.0')
                     upload_cash(row, payload, send)
                     continue
                 if row.kind == 'sale' and older_central_refuses(payload) and info.get('exact_sale') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.22.0.0')
+                if row.kind == 'session_close' and payload['opening'] < 0 and info.get('negative_opening') is not True:
+                    raise UserError('Waiting for central POS Sync upgrade to 18.0.23.0.0')
                 if (row.kind == 'session_close' and ('bank_diffs' in payload or payload['counted'] < 0)
                         and info.get('exact_copy') is not True):
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.21.0.0')
@@ -211,6 +219,8 @@ class Queue(models.Model):
                     upload_close(row, payload, send)
                     continue
                 if row.kind == 'session_open':
+                    if payload['cash'] < 0 and info.get('negative_opening') is not True:
+                        raise UserError('Waiting for central POS Sync upgrade to 18.0.23.0.0')
                     if 'opened_at' in payload and info.get('session_times') is not True:
                         raise UserError('Waiting for central POS Sync upgrade to 18.0.9.0.0')
                     if info.get('session_open') is not True:
@@ -419,6 +429,13 @@ class Order(models.Model):
                           message='Unsupported sale' if state == 'review' else False))
 
 
+def _valid_opening(payload):
+    try:
+        return bool(validate_opening(json.loads(payload)))
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return False
+
+
 def _sendable(payload):
     """Whether a stored sale payload passes the checks central applies on receipt."""
     try:
@@ -503,7 +520,7 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'exact_copy':True,'exact_sale':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
+        return request.make_json_response({'protocol':3,'exact_copy':True,'exact_sale':True,'negative_opening':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
                                           'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items
