@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <!-- Settings About section: replace Odoo 18.0 / Odoo S.A. -->
+    <t t-inherit="res_config_edition" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('user-heading')]" position="replace">
+            <div class="user-heading d-flex align-items-center gap-3">
+                <img src="/prismify_branding/static/src/img/logo.png" alt="PrismifyCore-POS" style="height: 44px; width: auto;"/>
+                <h3 class="px-0 mb-0">PrismifyCore-POS</h3>
+            </div>
+        </xpath>
+        <xpath expr="//div[@id='settings']" position="replace">
+            <div role="tabpanel" id="settings" class="tab-pane active text-muted o_web_settings_compact_subtitle">
+                <small>Powered by PrismifyCore-POS</small>
+            </div>
+        </xpath>
+    </t>
+
+    <!-- Hide external odoo.com documentation (?) links in Settings -->
+    <t t-inherit="web.DocumentationLink" t-inherit-mode="extension">
+        <xpath expr="//a" position="replace"/>
+    </t>
+
+    <!-- Session Expired popup -->
+    <t t-inherit="web.SessionExpiredDialog" t-inherit-mode="extension">
+        <xpath expr="//Dialog" position="attributes">
+            <attribute name="title.translate">PrismifyCore-POS Session Expired</attribute>
+        </xpath>
+        <xpath expr="//p[hasclass('text-prewrap')]" position="replace">
+            <p class="text-prewrap">
+                Your PrismifyCore-POS session expired. The current page is about to be refreshed.
+            </p>
+        </xpath>
+    </t>
+</templates>

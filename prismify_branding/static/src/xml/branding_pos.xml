@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <!-- POS top navbar logo: replace Odoo logo with PF_logo -->
+    <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
+        <xpath expr="//img[hasclass('pos-logo')]" position="attributes">
+            <attribute name="src">/prismify_branding/static/src/img/logo.png</attribute>
+            <attribute name="alt">PrismifyCore-POS</attribute>
+        </xpath>
+    </t>
+
+    <!-- POS Receipt footer: Powered by PrismifyCore-POS -->
+    <t t-inherit="point_of_sale.OrderReceipt" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('pos-receipt-order-data')]/p" position="replace">
+            <p>Powered by PrismifyCore-POS</p>
+        </xpath>
+    </t>
+
+    <!-- Session Expired popup inside POS -->
+    <t t-inherit="web.SessionExpiredDialog" t-inherit-mode="extension">
+        <xpath expr="//Dialog" position="attributes">
+            <attribute name="title.translate">PrismifyCore-POS Session Expired</attribute>
+        </xpath>
+        <xpath expr="//p[hasclass('text-prewrap')]" position="replace">
+            <p class="text-prewrap">
+                Your PrismifyCore-POS session expired. The current page is about to be refreshed.
+            </p>
+        </xpath>
+    </t>
+</templates>
