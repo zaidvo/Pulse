@@ -10,16 +10,6 @@
         <xpath expr="//button[hasclass('more-btn')]" position="attributes">
             <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
         </xpath>
-        <!-- Global Discounts (pos_discount) only lives in the hidden Actions
-             dialog. Tills get that one button on the main bar instead. -->
-        <xpath expr="//button[hasclass('more-btn')]" position="before">
-            <button t-if="!props.showRemainingButtons and pos.config.hide_till_actions_and_customer
-                          and pos.config.module_pos_discount and pos.config.discount_product_id"
-                    class="js_discount till-discount-btn" t-att-class="buttonClass"
-                    t-on-click="() => this.clickDiscount()">
-                <i class="fa fa-tag me-1"/>Discount
-            </button>
-        </xpath>
     </t>
     <t t-inherit="point_of_sale.OrderSummary" t-inherit-mode="extension">
         <xpath expr="//Orderline/t[@t-set-slot='product-name']" position="inside">
@@ -36,6 +26,18 @@
             <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
         </xpath>
         <xpath expr="//button[hasclass('mobile-more-button')]" position="attributes">
+            <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
+        </xpath>
+    </t>
+    <t t-inherit="point_of_sale.ReceiptScreen" t-inherit-mode="extension">
+        <!-- Edit Payment changes a sale the till has already queued for central,
+             and its window offers Return Products, which tills cannot sync. -->
+        <xpath expr="//span[hasclass('edit-order-payment')]" position="attributes">
+            <attribute name="t-if" add="!pos.config.hide_till_actions_and_customer" separator=" and "/>
+        </xpath>
+        <!-- Email (and phone) receipts: tills often have no mail server or no
+             internet. Printing stays. -->
+        <xpath expr="//input[hasclass('send-receipt-email-input')]/../.." position="attributes">
             <attribute name="t-if">!pos.config.hide_till_actions_and_customer</attribute>
         </xpath>
     </t>
