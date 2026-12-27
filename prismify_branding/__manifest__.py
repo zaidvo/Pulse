@@ -1,7 +1,7 @@
 {
     'name': 'PrismifyCore-POS Branding',
     'summary': 'Replace Odoo branding and logos across UI, POS, receipts, emails, and reports with PrismifyCore-POS',
-    'version': '18.0.1.0.0',
+    'version': '18.0.1.0.1',
     'license': 'LGPL-3',
     'depends': ['web', 'mail', 'point_of_sale'],
     'data': [

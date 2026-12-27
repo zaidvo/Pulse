@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
-    <!-- POS top navbar logo: replace Odoo logo with PF_logo -->
-    <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
-        <xpath expr="//img[hasclass('pos-logo')]" position="attributes">
-            <attribute name="src">/prismify_branding/static/src/img/logo.png</attribute>
-            <attribute name="alt">PrismifyCore-POS</attribute>
-        </xpath>
-    </t>
+    <!-- No POS header logo: POS Cashier UI hides it on every register. -->
 
     <!-- POS Receipt footer: Powered by PrismifyCore-POS -->
     <t t-inherit="point_of_sale.OrderReceipt" t-inherit-mode="extension">

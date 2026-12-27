@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
     <t t-inherit="point_of_sale.Navbar" t-inherit-mode="extension">
-        <!-- No Odoo logo in the header, on any register. -->
-        <xpath expr="//img[hasclass('pos-logo')]" position="replace"/>
+        <!-- No logo in the header, on any register. Hidden, not removed:
+             other add-ons (e.g. branding) still change this element. -->
+        <xpath expr="//img[hasclass('pos-logo')]" position="attributes">
+            <attribute name="class" add="d-none" separator=" "/>
+        </xpath>
     </t>
     <t t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
         <xpath expr="//OrderlineNoteButton[@label='internalNoteLabel()']" position="attributes">
