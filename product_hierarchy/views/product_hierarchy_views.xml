@@ -1,0 +1,303 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- =================================================================== -->
+    <!-- Level 1: Product Division                                           -->
+    <!-- =================================================================== -->
+    <record id="view_product_division_list" model="ir.ui.view">
+        <field name="name">product.division.list</field>
+        <field name="model">product.division</field>
+        <field name="arch" type="xml">
+            <list string="Product Divisions">
+                <field name="name"/>
+                <field name="active" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_product_division_form" model="ir.ui.view">
+        <field name="name">product.division.form</field>
+        <field name="model">product.division</field>
+        <field name="arch" type="xml">
+            <form string="Product Division">
+                <sheet>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1>
+                            <field name="name" placeholder="e.g. Apparel"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <field name="active" invisible="1"/>
+                    </group>
+                    <notebook>
+                        <page string="Departments" name="departments">
+                            <field name="department_ids">
+                                <list editable="bottom">
+                                    <field name="name"/>
+                                    <field name="active" optional="hide"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_product_division_search" model="ir.ui.view">
+        <field name="name">product.division.search</field>
+        <field name="model">product.division</field>
+        <field name="arch" type="xml">
+            <search string="Search Product Divisions">
+                <field name="name"/>
+                <filter string="Archived" name="inactive" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_product_division" model="ir.actions.act_window">
+        <field name="name">Product Divisions</field>
+        <field name="res_model">product.division</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- =================================================================== -->
+    <!-- Level 2: Product Department                                         -->
+    <!-- =================================================================== -->
+    <record id="view_product_department_list" model="ir.ui.view">
+        <field name="name">product.department.list</field>
+        <field name="model">product.department</field>
+        <field name="arch" type="xml">
+            <list string="Product Departments">
+                <field name="division_id"/>
+                <field name="name"/>
+                <field name="active" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_product_department_form" model="ir.ui.view">
+        <field name="name">product.department.form</field>
+        <field name="model">product.department</field>
+        <field name="arch" type="xml">
+            <form string="Product Department">
+                <sheet>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1>
+                            <field name="name" placeholder="e.g. Bottomwear"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <field name="division_id"/>
+                        <field name="active" invisible="1"/>
+                    </group>
+                    <notebook>
+                        <page string="Categories" name="categories">
+                            <field name="category_ids">
+                                <list editable="bottom">
+                                    <field name="name"/>
+                                    <field name="active" optional="hide"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_product_department_search" model="ir.ui.view">
+        <field name="name">product.department.search</field>
+        <field name="model">product.department</field>
+        <field name="arch" type="xml">
+            <search string="Search Product Departments">
+                <field name="name"/>
+                <field name="division_id"/>
+                <filter string="Archived" name="inactive" domain="[('active', '=', False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Product Division" name="group_division" context="{'group_by': 'division_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_product_department" model="ir.actions.act_window">
+        <field name="name">Product Departments</field>
+        <field name="res_model">product.department</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- =================================================================== -->
+    <!-- Level 3: Product Category (product.custom.category)                 -->
+    <!-- =================================================================== -->
+    <record id="view_product_custom_category_list" model="ir.ui.view">
+        <field name="name">product.custom.category.list</field>
+        <field name="model">product.custom.category</field>
+        <field name="arch" type="xml">
+            <list string="Product Categories">
+                <field name="division_id"/>
+                <field name="department_id"/>
+                <field name="name"/>
+                <field name="active" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_product_custom_category_form" model="ir.ui.view">
+        <field name="name">product.custom.category.form</field>
+        <field name="model">product.custom.category</field>
+        <field name="arch" type="xml">
+            <form string="Product Category">
+                <sheet>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1>
+                            <field name="name" placeholder="e.g. Jeans"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <field name="department_id"/>
+                        <field name="division_id"/>
+                        <field name="active" invisible="1"/>
+                    </group>
+                    <notebook>
+                        <page string="Subcategories" name="subcategories">
+                            <field name="subcategory_ids">
+                                <list editable="bottom">
+                                    <field name="name"/>
+                                    <field name="active" optional="hide"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_product_custom_category_search" model="ir.ui.view">
+        <field name="name">product.custom.category.search</field>
+        <field name="model">product.custom.category</field>
+        <field name="arch" type="xml">
+            <search string="Search Product Categories">
+                <field name="name"/>
+                <field name="department_id"/>
+                <field name="division_id"/>
+                <filter string="Archived" name="inactive" domain="[('active', '=', False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Product Division" name="group_division" context="{'group_by': 'division_id'}"/>
+                    <filter string="Product Department" name="group_department" context="{'group_by': 'department_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_product_custom_category" model="ir.actions.act_window">
+        <field name="name">Product Categories</field>
+        <field name="res_model">product.custom.category</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- =================================================================== -->
+    <!-- Level 4: Product Subcategory                                        -->
+    <!-- =================================================================== -->
+    <record id="view_product_subcategory_list" model="ir.ui.view">
+        <field name="name">product.subcategory.list</field>
+        <field name="model">product.subcategory</field>
+        <field name="arch" type="xml">
+            <list string="Product Subcategories">
+                <field name="division_id"/>
+                <field name="department_id"/>
+                <field name="category_id"/>
+                <field name="name"/>
+                <field name="active" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_product_subcategory_form" model="ir.ui.view">
+        <field name="name">product.subcategory.form</field>
+        <field name="model">product.subcategory</field>
+        <field name="arch" type="xml">
+            <form string="Product Subcategory">
+                <sheet>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1>
+                            <field name="name" placeholder="e.g. Baggy Jeans"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <field name="category_id"/>
+                        <field name="department_id"/>
+                        <field name="division_id"/>
+                        <field name="active" invisible="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_product_subcategory_search" model="ir.ui.view">
+        <field name="name">product.subcategory.search</field>
+        <field name="model">product.subcategory</field>
+        <field name="arch" type="xml">
+            <search string="Search Product Subcategories">
+                <field name="name"/>
+                <field name="category_id"/>
+                <field name="department_id"/>
+                <field name="division_id"/>
+                <filter string="Archived" name="inactive" domain="[('active', '=', False)]"/>
+                <group expand="0" string="Group By">
+                    <filter string="Product Division" name="group_division" context="{'group_by': 'division_id'}"/>
+                    <filter string="Product Department" name="group_department" context="{'group_by': 'department_id'}"/>
+                    <filter string="Product Category" name="group_category" context="{'group_by': 'category_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_product_subcategory" model="ir.actions.act_window">
+        <field name="name">Product Subcategories</field>
+        <field name="res_model">product.subcategory</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- =================================================================== -->
+    <!-- Configuration Menus (Inventory -> Configuration -> Product Hierarchy) -->
+    <!-- =================================================================== -->
+    <menuitem id="menu_product_hierarchy_root"
+              name="Product Hierarchy"
+              parent="stock.menu_stock_config_settings"
+              sequence="5"
+              groups="stock.group_stock_manager"/>
+
+    <menuitem id="menu_product_division"
+              name="Divisions"
+              parent="menu_product_hierarchy_root"
+              action="action_product_division"
+              sequence="10"/>
+
+    <menuitem id="menu_product_department"
+              name="Departments"
+              parent="menu_product_hierarchy_root"
+              action="action_product_department"
+              sequence="20"/>
+
+    <menuitem id="menu_product_custom_category"
+              name="Categories"
+              parent="menu_product_hierarchy_root"
+              action="action_product_custom_category"
+              sequence="30"/>
+
+    <menuitem id="menu_product_subcategory"
+              name="Subcategories"
+              parent="menu_product_hierarchy_root"
+              action="action_product_subcategory"
+              sequence="40"/>
+</odoo>
