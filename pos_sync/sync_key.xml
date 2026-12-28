@@ -8,4 +8,15 @@
         <field name="state">code</field>
         <field name="code">action = records.action_new_pos_sync_key()</field>
     </record>
+
+    <record id="view_api_key_copy" model="ir.ui.view">
+        <field name="name">API key: copy button</field>
+        <field name="model">res.users.apikeys.show</field>
+        <field name="inherit_id" ref="base.form_res_users_key_show"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='key']/.." position="after">
+                <field name="key" widget="CopyClipboardButton" string="Copy" class="ms-3"/>
+            </xpath>
+        </field>
+    </record>
 </odoo>
