@@ -81,6 +81,11 @@ class TestSyncKey(TransactionCase):
             wizard.create_key()
         self.assertFalse(self._keys(self.cashier + self.admin))
 
+    def test_leaving_the_key_window_saves_nothing(self):
+        Show = self.env['res.users.apikeys.show'].with_user(self.admin)
+        with self.assertNoLogs('odoo.sql_db', 'ERROR'):
+            self.assertEqual(Show.web_save({'key': 'not-a-real-key'}, {}), [{'id': False}])
+
     def test_button_only_for_administrators(self):
         def names(user):
             found = self.env['ir.actions.actions'].with_user(user).get_bindings('res.users')

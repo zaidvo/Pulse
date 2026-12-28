@@ -44,6 +44,15 @@ class Users(models.Model):
         }
 
 
+class ShowKey(models.AbstractModel):
+    _inherit = 'res.users.apikeys.show'
+
+    def web_save(self, vals, specification, next_id=None):
+        # The browser saves an open form when its page is left. This one has no table,
+        # so the save failed and the error wrote the whole key to the server log.
+        return [{'id': False}]
+
+
 class SyncKey(models.TransientModel):
     _name = 'pos.sync.key'
     _description = 'New POS sync key'
