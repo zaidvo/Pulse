@@ -9,6 +9,61 @@
         <field name="code">action = records.action_new_pos_sync_key()</field>
     </record>
 
+    <record id="access_sync_key" model="ir.model.access">
+        <field name="name">pos.sync.key administrators</field>
+        <field name="model_id" ref="model_pos_sync_key"/>
+        <field name="group_id" ref="base.group_system"/>
+        <field name="perm_read" eval="True"/>
+        <field name="perm_write" eval="True"/>
+        <field name="perm_create" eval="True"/>
+        <field name="perm_unlink" eval="True"/>
+    </record>
+
+    <record id="view_sync_key" model="ir.ui.view">
+        <field name="name">New POS sync key</field>
+        <field name="model">pos.sync.key</field>
+        <field name="arch" type="xml">
+            <form>
+                <p class="text-muted">This key lets the register's till send its sales to this server.</p>
+                <group>
+                    <field name="user_id" force_save="1" options="{'no_open': True}"/>
+                    <field name="register"/>
+                    <field name="duration"/>
+                </group>
+                <div class="alert alert-warning mb-0" role="alert" invisible="not expiration_text">
+                    This till will stop syncing on <field name="expiration_text" class="fw-bold"/>
+                    unless a new key is entered before then.
+                </div>
+                <footer>
+                    <button name="create_key" type="object" string="Create key" class="btn-primary" data-hotkey="q"/>
+                    <button special="cancel" string="Cancel" class="btn-secondary" data-hotkey="x"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <!-- Used only by the sync key window; Odoo's own API key window has a lower priority. -->
+    <record id="view_sync_key_show" model="ir.ui.view">
+        <field name="name">POS sync key: show once</field>
+        <field name="model">res.users.apikeys.show</field>
+        <field name="priority">100</field>
+        <field name="arch" type="xml">
+            <form>
+                <p>Run <b>Sync.bat</b> on this register's till and paste this key when it asks.</p>
+                <div class="d-flex align-items-center justify-content-between gap-3 p-3 mb-3 border rounded bg-100">
+                    <field name="key" readonly="1" class="font-monospace text-break mb-0"/>
+                    <field name="key" widget="CopyClipboardButton" string="Copy" class="flex-shrink-0 mb-0"/>
+                </div>
+                <div class="alert alert-warning mb-0" role="alert">
+                    <b>This key is shown only once.</b> Keep it private, like a password.
+                </div>
+                <footer>
+                    <button special="cancel" string="Done" class="btn-primary" data-hotkey="x"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
     <record id="view_api_key_copy" model="ir.ui.view">
         <field name="name">API key: copy button</field>
         <field name="model">res.users.apikeys.show</field>
