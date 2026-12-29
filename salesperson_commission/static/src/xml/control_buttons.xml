@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates id="template" xml:space="preserve">
+    <t t-name="salesperson_commission.ControlButtons" t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
+        <xpath expr="//SelectPartnerButton" position="after">
+            <button t-if="!props.showRemainingButtons"
+                type="button"
+                class="set-salesperson btn btn-light btn-lg lh-lg text-truncate w-auto"
+                t-att-title="currentOrder?.salesperson_id ? currentOrder.salesperson_id.name : 'Salesperson'"
+                t-on-click="() => this.pos.selectSalesperson()">
+                <div t-if="currentOrder?.salesperson_id" t-esc="currentOrder.salesperson_id.name" class="text-truncate text-action"/>
+                <t t-else="">Salesperson</t>
+            </button>
+        </xpath>
+    </t>
+
+    <t t-name="salesperson_commission.ActionpadWidget" t-inherit="point_of_sale.ActionpadWidget" t-inherit-mode="extension">
+        <xpath expr="//SelectPartnerButton" position="after">
+            <button type="button"
+                class="set-salesperson btn btn-light btn-lg lh-lg text-truncate w-auto"
+                t-att-title="pos.get_order()?.salesperson_id ? pos.get_order().salesperson_id.name : 'Salesperson'"
+                t-on-click="() => this.pos.selectSalesperson()">
+                <div t-if="pos.get_order()?.salesperson_id" t-esc="pos.get_order().salesperson_id.name" class="text-truncate text-action"/>
+                <t t-else="">Salesperson</t>
+            </button>
+        </xpath>
+    </t>
+</templates>

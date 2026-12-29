@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_pos_order_form_salesperson_commission" model="ir.ui.view">
+        <field name="name">pos.order.form.salesperson.commission</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_pos_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@name='order_fields']/field[@name='partner_id']" position="after">
+                <field name="salesperson_id"
+                    domain="[('eligible_for_commission', '=', True)]"
+                    readonly="state in ['done', 'invoiced']"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_pos_order_tree_salesperson_commission" model="ir.ui.view">
+        <field name="name">pos.order.list.salesperson.commission</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_order_tree"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="salesperson_id" optional="show" readonly="state in ['done', 'invoiced']"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_pos_order_filter_salesperson_commission" model="ir.ui.view">
+        <field name="name">pos.order.list.select.salesperson.commission</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_order_filter"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="salesperson_id"/>
+            </xpath>
+            <xpath expr="//group/filter[@name='customer']" position="after">
+                <filter string="Salesperson" name="group_by_salesperson" domain="[]" context="{'group_by': 'salesperson_id'}"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>
