@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="product_label_layout_form_apparel" model="ir.ui.view">
+        <field name="name">product.label.layout.form.apparel</field>
+        <field name="model">product.label.layout</field>
+        <field name="inherit_id" ref="product.product_label_layout_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='print_format']" position="after">
+                <field name="apparel_size_unit" invisible="print_format != 'custom_print'"/>
+                <field name="apparel_label_width" invisible="print_format != 'custom_print'" required="print_format == 'custom_print'"/>
+                <field name="apparel_label_height" invisible="print_format != 'custom_print'" required="print_format == 'custom_print'"/>
+                <div class="text-muted" colspan="2" invisible="print_format != 'custom_print'">
+                    Prints one label per page at the exact Width x Height entered above (e.g. 5 x 2 in landscape or 2 x 5 in portrait).
+                </div>
+            </xpath>
+        </field>
+    </record>
+</odoo>
