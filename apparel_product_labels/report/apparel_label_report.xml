@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="paperformat_apparel_product_label" model="report.paperformat">
+        <field name="name">Apparel Product Label (Dynamic)</field>
+        <field name="default" eval="False"/>
+        <field name="format">custom</field>
+        <field name="page_height">51</field>
+        <field name="page_width">127</field>
+        <field name="orientation">Portrait</field>
+        <field name="margin_top">0</field>
+        <field name="margin_bottom">0</field>
+        <field name="margin_left">0</field>
+        <field name="margin_right">0</field>
+        <field name="disable_shrinking" eval="True"/>
+        <field name="dpi">96</field>
+    </record>
+
+    <record id="action_report_apparel_product_label" model="ir.actions.report">
+        <field name="name">Apparel Product Label (PDF)</field>
+        <field name="model">product.template</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">apparel_product_labels.report_apparel_product_label</field>
+        <field name="report_file">apparel_product_labels.report_apparel_product_label</field>
+        <field name="paperformat_id" ref="paperformat_apparel_product_label"/>
+        <field name="binding_model_id" eval="False"/>
+        <field name="binding_type">report</field>
+    </record>
+
+    <template id="report_apparel_product_label">
+        <t t-call="web.basic_layout">
+            <style>
+                html, body, main, .page, .article {
+                    margin: 0 !important;
+                    padding: 0 !important;
+                }
+                .apparel_product_label_page {
+                    width: <t t-out="layout['width_mm']"/>mm;
+                    height: <t t-out="layout['page_height_mm']"/>mm;
+                    padding: <t t-out="layout['outer_pad_v']"/>mm <t t-out="layout['outer_pad_h']"/>mm;
+                    box-sizing: border-box;
+                    page-break-inside: avoid;
+                    page-break-after: always;
+                    overflow: hidden;
+                }
+                .apparel_product_label_page:last-child {
+                    page-break-after: auto;
+                }
+                .apparel_product_label {
+                    width: 100%;
+                    height: 100%;
+                    box-sizing: border-box;
+                    border: <t t-out="layout['border_w']"/>mm solid #111;
+                    border-radius: <t t-out="layout['border_r']"/>mm;
+                    padding: <t t-out="layout['inner_pad_v']"/>mm <t t-out="layout['inner_pad_h']"/>mm;
+                    font-family: Arial, Helvetica, sans-serif;
+                    color: #111;
+                    overflow: hidden;
+                }
+                .apparel_company {
+                    height: <t t-out="layout['brand_h']"/>mm;
+                    text-align: center;
+                    text-transform: uppercase;
+                    font-size: <t t-out="layout['brand_pt']"/>pt;
+                    font-weight: bold;
+                    letter-spacing: 0.8pt;
+                    line-height: <t t-out="layout['brand_h']"/>mm;
+                    white-space: nowrap;
+                    overflow: hidden;
+                }
+                .apparel_rule {
+                    border-top: <t t-out="layout['rule_w']"/>mm solid #999;
+                }
+                .apparel_product_name {
+                    padding: <t t-out="layout['gap_sm']"/>mm 0.5mm <t t-out="layout['gap_sm'] * 0.5"/>mm;
+                    font-size: <t t-out="layout['name_pt']"/>pt;
+                    line-height: 1.12;
+                    font-weight: bold;
+                    <t t-if="layout['is_portrait']">
+                        white-space: normal;
+                        text-align: center;
+                    </t>
+                    <t t-else="">
+                        white-space: nowrap;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    </t>
+                }
+                .apparel_heading_table {
+                    display: table;
+                    width: 100%;
+                    table-layout: fixed;
+                    padding: <t t-out="layout['gap_sm'] * 0.3"/>mm 0.5mm <t t-out="layout['gap_md']"/>mm;
+                }
+                .apparel_details_cell {
+                    display: table-cell;
+                    vertical-align: bottom;
+                    padding-right: 1.5mm;
+                }
+                .apparel_price_cell {
+                    display: table-cell;
+                    vertical-align: bottom;
+                    text-align: right;
+                    width: <t t-out="layout['price_col_w']"/>mm;
+                }
+                .apparel_portrait_body {
+                    padding: <t t-out="layout['gap_md']"/>mm 0.5mm;
+                }
+                .apparel_portrait_price {
+                    text-align: center;
+                    padding: <t t-out="layout['gap_md']"/>mm 0;
+                }
+                .apparel_fact {
+                    font-size: <t t-out="layout['fact_pt']"/>pt;
+                    line-height: <t t-out="1.35 if layout['is_portrait'] else 1.16"/>;
+                    <t t-if="layout['is_portrait']">
+                        white-space: normal;
+                    </t>
+                    <t t-else="">
+                        white-space: nowrap;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    </t>
+                }
+                .apparel_description {
+                    font-size: <t t-out="layout['desc_pt']"/>pt;
+                }
+                .apparel_price_badge {
+                    display: inline-block;
+                    background: #111;
+                    color: #fff;
+                    border-radius: <t t-out="layout['price_r']"/>mm;
+                    padding: <t t-out="layout['price_pad_v']"/>mm <t t-out="layout['price_pad_h']"/>mm;
+                    font-size: <t t-out="layout['price_pt']"/>pt;
+                    line-height: 1.1;
+                    font-weight: bold;
+                    white-space: nowrap;
+                }
+                .apparel_bottom_rule {
+                    margin-top: <t t-out="layout['gap_sm']"/>mm;
+                }
+                .apparel_barcode {
+                    text-align: center;
+                    padding-top: <t t-out="layout['gap_md']"/>mm;
+                }
+                .apparel_barcode img {
+                    max-width: 100%;
+                    max-height: <t t-out="layout['barcode_h']"/>mm;
+                }
+                .apparel_barcode_value {
+                    font-size: <t t-out="layout['barcode_pt']"/>pt;
+                    line-height: 1.1;
+                    font-weight: bold;
+                    letter-spacing: 0.4pt;
+                }
+            </style>
+            <div class="page">
+                <t t-foreach="quantity.items()" t-as="barcode_and_qty_by_product">
+                    <t t-set="product" t-value="barcode_and_qty_by_product[0]"/>
+                    <t t-set="display_currency" t-value="(pricelist and pricelist.currency_id) or product.currency_id"/>
+                    <t t-set="unit_price" t-value="pricelist._get_product_price(product, 1, currency=display_currency) if pricelist else (product.lst_price if product._name == 'product.product' else product.list_price)"/>
+                    <t t-foreach="barcode_and_qty_by_product[1]" t-as="barcode_and_qty">
+                        <t t-set="barcode" t-value="barcode_and_qty[0]"/>
+                        <t t-foreach="range(barcode_and_qty[1])" t-as="qty">
+                            <div class="apparel_product_label_page">
+                                <div class="apparel_product_label">
+                                    <div class="apparel_company" t-esc="label_company_name"/>
+                                    <div class="apparel_rule"/>
+                                    <div class="apparel_product_name" t-field="product.name"/>
+                                    <t t-if="layout['is_portrait']">
+                                        <div class="apparel_portrait_body">
+                                            <div class="apparel_fact"><strong>Season:</strong> <span t-field="product.season"/></div>
+                                            <div class="apparel_fact"><strong>Gender:</strong> <span t-field="product.gender"/></div>
+                                            <div class="apparel_fact"><strong>Size:</strong> <span t-esc="product.size or ''"/></div>
+                                            <div class="apparel_fact"><strong>Color:</strong> <span t-esc="product.product_color or ''"/></div>
+                                            <div class="apparel_fact apparel_description"><strong>Item Description:</strong> <span t-esc="product.description_sale or ''"/></div>
+                                        </div>
+                                        <div class="apparel_portrait_price" t-if="price_included">
+                                            <span class="apparel_price_badge"
+                                                  t-out="unit_price"
+                                                  t-options="{'widget': 'monetary', 'display_currency': display_currency}"/>
+                                        </div>
+                                    </t>
+                                    <t t-else="">
+                                        <div class="apparel_heading_table">
+                                            <div class="apparel_details_cell">
+                                                <div class="apparel_fact"><strong>Season:</strong> <span t-field="product.season"/></div>
+                                                <div class="apparel_fact"><strong>Gender:</strong> <span t-field="product.gender"/></div>
+                                                <div class="apparel_fact"><strong>Size:</strong> <span t-esc="product.size or ''"/></div>
+                                                <div class="apparel_fact"><strong>Color:</strong> <span t-esc="product.product_color or ''"/></div>
+                                                <div class="apparel_fact apparel_description"><strong>Item Description:</strong> <span t-esc="product.description_sale or ''"/></div>
+                                            </div>
+                                            <div class="apparel_price_cell" t-if="price_included">
+                                                <span class="apparel_price_badge"
+                                                      t-out="unit_price"
+                                                      t-options="{'widget': 'monetary', 'display_currency': display_currency}"/>
+                                            </div>
+                                        </div>
+                                    </t>
+                                    <div class="apparel_rule apparel_bottom_rule"/>
+                                    <div class="apparel_barcode" t-if="barcode">
+                                        <div t-out="barcode" t-options="{'widget': 'barcode', 'symbology': 'auto', 'quiet': 0, 'img_style': layout['barcode_img_style']}"/>
+                                        <div class="apparel_barcode_value" t-esc="barcode"/>
+                                    </div>
+                                </div>
+                            </div>
+                        </t>
+                    </t>
+                </t>
+            </div>
+        </t>
+    </template>
+</odoo>
