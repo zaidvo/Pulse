@@ -192,6 +192,8 @@ class Queue(models.Model):
                 if (row.kind == 'sale' and any(l.get('global_discount') for l in payload['lines'])
                         and info.get('global_discount') is not True):
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.19.0.0')
+                if 'salesperson' in payload and info.get('salesperson') is not True:
+                    raise UserError('Waiting for central upgrade: install Salesperson Sync')
                 if ('accounting_date' in payload or any('scheduled' in p for p in payload.get('stock_times', []))) and info.get('original_dates') is not True:
                     raise UserError('Waiting for central POS Sync upgrade to 18.0.15.0.0')
                 if ((row.kind == 'sale' and payload['v'] >= 3 and payload['total'] == 0)
@@ -260,6 +262,14 @@ class Queue(models.Model):
         return sent
 
     @api.model
+    def _sync_features(self):
+        """Extra abilities central announces to tills. Addons extend this."""
+        return {}
+
+    def _sale_received(self, sale):
+        """Hook on central, inside the transaction that posted the sale."""
+
+    @api.model
     def _receive_opening(self, device, obj):
         payload = validate_opening(obj)
         config = self.env['pos.config'].browse(device['config']).exists()
@@ -315,6 +325,7 @@ class Queue(models.Model):
                                        sale=obj['order'], payload=payload, state='received'))
                 order = post_sale(self.with_context(lang='en_US').env, device, obj)
                 row.order_id = order
+                row._sale_received(obj)
         except SessionUnavailable:
             return dict(status='retry')
         except InvalidSale as exc:
@@ -345,6 +356,11 @@ class Order(models.Model):
         return bool(self.to_invoice or self.fiscal_position_id or self.partner_id
                     or self.lines.refunded_orderline_id or self.lines.pack_lot_ids or self.lines.combo_parent_id
                     or self.lines.custom_attribute_value_ids)
+
+    def _sync_extra(self):
+        """Optional sale details added by addons. Each needs a protocol check."""
+        self.ensure_one()
+        return {}
 
     def _queue_sale(self, previous=None):
         self.ensure_one()
@@ -399,13 +415,15 @@ class Order(models.Model):
             obj['pos_reference'] = o.pos_reference
         # Optional Customer Info (pos_cashier_restrictions), only when filled.
         obj.update(contact_values(o, o._fields))
+        extra = o._sync_extra()
+        obj.update(extra)
         state = 'review' if o._sync_unsupported() or not _sendable(encode(obj)) else 'pending'
         if previous:
             old = json.loads(previous.payload)
             base = dict(obj, v=2, lines=[{k:v for k,v in line.items() if k not in ('name','variant','options','subtotal','tax_amount','taxes','global_discount')}
                                          for line in obj['lines']])
             base.pop('pos_reference', None)
-            for key in CONTACT_FIELDS:
+            for key in (*CONTACT_FIELDS, *extra):
                 base.pop(key, None)
             base.pop('stock_times')
             base.pop('amount_return')
@@ -520,7 +538,8 @@ class Sync(http.Controller):
         items = request.env['product.product'].sudo().search([
             ('company_id','in',[False,device['company']]),('available_in_pos','=',True),
             ('default_code','in',device.get('skus', []))])
-        return request.make_json_response({'protocol':3,'exact_copy':True,'exact_sale':True,'negative_opening':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
+        return request.make_json_response({**request.env['pos.sync.stage'].sudo()._sync_features(),
+                                          'protocol':3,'exact_copy':True,'exact_sale':True,'negative_opening':True,'global_discount':True,'manual_refunds':True,'free_sales_and_negative_expected':True,
                                           'original_dates':True,'pos_reference':True,'session_open':True,'sale_taxes':True,'cash_rounding':True,
                                           'cash_label':True,'transaction_times':True,'session_times':True,'session_close':True,'cash_move':True,'products':[
             dict(key=p.default_code,name=p.name,price=p.lst_price) for p in items
