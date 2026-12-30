@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="zv_move_form" model="ir.ui.view">
+        <field name="name">zv_move_form</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_move_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='invoice_line_ids']/list/field[@name='discount']" position="after">
+                <field name="zv_product_discount" optional="show"/>
+                <field name="zv_manual_discount" optional="show"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

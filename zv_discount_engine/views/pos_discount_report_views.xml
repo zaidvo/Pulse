@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="zv_pos_discount_report_list" model="ir.ui.view">
+        <field name="name">zv.pos.discount.report.list</field>
+        <field name="model">zv.pos.discount.report</field>
+        <field name="arch" type="xml">
+            <list string="POS Discount Report" create="0" edit="0" delete="0">
+                <field name="currency_id" column_invisible="1"/>
+                <field name="date"/>
+                <field name="order_id"/>
+                <field name="pos_reference" optional="hide"/>
+                <field name="config_id"/>
+                <field name="session_id" optional="hide"/>
+                <field name="user_id"/>
+                <field name="partner_id" optional="hide"/>
+                <field name="product_id"/>
+                <field name="product_categ_id" optional="hide"/>
+                <field name="line_type" widget="badge" decoration-success="line_type == 'sale'" decoration-danger="line_type == 'refund'"/>
+                <field name="qty" sum="Total Qty"/>
+                <field name="price_unit"/>
+                <field name="price_before_discount" sum="Total Original"/>
+                <field name="zv_product_discount"/>
+                <field name="product_discount_amount" sum="Total Product Discount"/>
+                <field name="zv_manual_discount"/>
+                <field name="manual_discount_amount" sum="Total Manual Discount"/>
+                <field name="other_discount_amount" sum="Total Other Discount" optional="hide"/>
+                <field name="discount"/>
+                <field name="total_discount_amount" sum="Total Discount"/>
+                <field name="price_subtotal" sum="Total Untaxed" optional="hide"/>
+                <field name="price_subtotal_incl" sum="Total Final"/>
+                <field name="state" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="zv_pos_discount_report_pivot" model="ir.ui.view">
+        <field name="name">zv.pos.discount.report.pivot</field>
+        <field name="model">zv.pos.discount.report</field>
+        <field name="arch" type="xml">
+            <pivot string="POS Discount Analysis" sample="1">
+                <field name="product_id" type="row"/>
+                <field name="price_before_discount" type="measure"/>
+                <field name="product_discount_amount" type="measure"/>
+                <field name="manual_discount_amount" type="measure"/>
+                <field name="total_discount_amount" type="measure"/>
+                <field name="price_subtotal_incl" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <record id="zv_pos_discount_report_graph" model="ir.ui.view">
+        <field name="name">zv.pos.discount.report.graph</field>
+        <field name="model">zv.pos.discount.report</field>
+        <field name="arch" type="xml">
+            <graph string="POS Discounts" type="bar" sample="1">
+                <field name="product_id"/>
+                <field name="product_discount_amount" type="measure"/>
+                <field name="manual_discount_amount" type="measure"/>
+                <field name="total_discount_amount" type="measure"/>
+            </graph>
+        </field>
+    </record>
+
+    <record id="zv_pos_discount_report_search" model="ir.ui.view">
+        <field name="name">zv.pos.discount.report.search</field>
+        <field name="model">zv.pos.discount.report</field>
+        <field name="arch" type="xml">
+            <search string="Search POS Discounts">
+                <field name="order_id"/>
+                <field name="pos_reference"/>
+                <field name="product_id"/>
+                <field name="product_categ_id"/>
+                <field name="partner_id"/>
+                <field name="user_id"/>
+                <field name="config_id"/>
+                <field name="session_id"/>
+                <filter string="Discounted Only" name="has_discount" domain="[('discount', '&gt;', 0)]"/>
+                <filter string="Product Discount" name="has_product_discount" domain="[('zv_product_discount', '&gt;', 0)]"/>
+                <filter string="Manual Discount" name="has_manual_discount" domain="[('zv_manual_discount', '&gt;', 0)]"/>
+                <filter string="Both Discounts" name="both_discounts" domain="[('zv_product_discount', '&gt;', 0), ('zv_manual_discount', '&gt;', 0)]"/>
+                <separator/>
+                <filter string="Sales Only" name="sales_only" domain="[('line_type', '=', 'sale')]"/>
+                <filter string="Refunds Only" name="refunds_only" domain="[('line_type', '=', 'refund')]"/>
+                <separator/>
+                <filter string="Order Date" name="filter_date" date="date"/>
+                <group expand="0" string="Group By">
+                    <filter string="Order" name="group_order" context="{'group_by': 'order_id'}"/>
+                    <filter string="Product" name="group_product" context="{'group_by': 'product_id'}"/>
+                    <filter string="Category" name="group_categ" context="{'group_by': 'product_categ_id'}"/>
+                    <filter string="Point of Sale" name="group_config" context="{'group_by': 'config_id'}"/>
+                    <filter string="Session" name="group_session" context="{'group_by': 'session_id'}"/>
+                    <filter string="Cashier" name="group_user" context="{'group_by': 'user_id'}"/>
+                    <filter string="Customer" name="group_partner" context="{'group_by': 'partner_id'}"/>
+                    <filter string="Type" name="group_type" context="{'group_by': 'line_type'}"/>
+                    <filter string="Order Date" name="group_date" context="{'group_by': 'date:day'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_zv_pos_discount_report" model="ir.actions.act_window">
+        <field name="name">POS Discount Report</field>
+        <field name="res_model">zv.pos.discount.report</field>
+        <field name="view_mode">list,pivot,graph</field>
+        <field name="search_view_id" ref="zv_pos_discount_report_search"/>
+        <field name="context">{'search_default_has_discount': 1}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                No discounted POS order lines found.
+            </p>
+            <p>
+                Clear the "Discounted Only" filter to view all POS order lines, or complete a discounted POS order.
+            </p>
+        </field>
+    </record>
+
+    <menuitem
+        id="menu_zv_pos_discount_report"
+        name="POS Discount Report"
+        parent="point_of_sale.menu_point_rep"
+        action="action_zv_pos_discount_report"
+        groups="zv_discount_engine.group_pos_discount_report"
+        sequence="6"/>
+
+    <!-- Printable PDF Report for selected POS Discount Report lines -->
+    <record id="action_report_zv_pos_discount_pdf" model="ir.actions.report">
+        <field name="name">POS Discount Report (PDF)</field>
+        <field name="model">zv.pos.discount.report</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">zv_discount_engine.report_zv_pos_discount_document</field>
+        <field name="report_file">zv_discount_engine.report_zv_pos_discount_document</field>
+        <field name="binding_model_id" ref="model_zv_pos_discount_report"/>
+        <field name="binding_type">report</field>
+        <field name="groups_id" eval="[(4, ref('zv_discount_engine.group_pos_discount_report'))]"/>
+    </record>
+
+    <template id="report_zv_pos_discount_document">
+        <t t-call="web.html_container">
+            <t t-call="web.external_layout">
+                <div class="page">
+                    <h3>POS Orders Discount Report</h3>
+                    <t t-set="currency" t-value="docs[:1].currency_id or env.company.currency_id"/>
+                    <table class="table table-sm o_main_table mt-3">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Order</th>
+                                <th>Product</th>
+                                <th>Type</th>
+                                <th class="text-end">Qty</th>
+                                <th class="text-end">Original</th>
+                                <th class="text-end">Product Disc.</th>
+                                <th class="text-end">Manual Disc.</th>
+                                <th class="text-end">Total Disc.</th>
+                                <th class="text-end">Final Total</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr t-foreach="docs" t-as="line">
+                                <td><span t-field="line.date" t-options="{'widget': 'date'}"/></td>
+                                <td><span t-field="line.order_id"/></td>
+                                <td><span t-field="line.product_id"/></td>
+                                <td><span t-field="line.line_type"/></td>
+                                <td class="text-end"><span t-out="'%g' % line.qty"/></td>
+                                <td class="text-end"><span t-field="line.price_before_discount"/></td>
+                                <td class="text-end">
+                                    <span t-field="line.product_discount_amount"/>
+                                    <small class="text-muted d-block" t-if="line.zv_product_discount">(<t t-out="'%g' % line.zv_product_discount"/>%)</small>
+                                </td>
+                                <td class="text-end">
+                                    <span t-field="line.manual_discount_amount"/>
+                                    <small class="text-muted d-block" t-if="line.zv_manual_discount">(<t t-out="'%g' % line.zv_manual_discount"/>%)</small>
+                                </td>
+                                <td class="text-end">
+                                    <span t-field="line.total_discount_amount"/>
+                                    <small class="text-muted d-block" t-if="line.discount">(<t t-out="'%g' % line.discount"/>%)</small>
+                                </td>
+                                <td class="text-end"><span t-field="line.price_subtotal_incl"/></td>
+                            </tr>
+                        </tbody>
+                        <tfoot>
+                            <tr class="fw-bold border-top">
+                                <td colspan="4">Totals</td>
+                                <td class="text-end"><span t-out="'%g' % sum(docs.mapped('qty'))"/></td>
+                                <td class="text-end"><span t-out="sum(docs.mapped('price_before_discount'))" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                                <td class="text-end"><span t-out="sum(docs.mapped('product_discount_amount'))" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                                <td class="text-end"><span t-out="sum(docs.mapped('manual_discount_amount'))" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                                <td class="text-end"><span t-out="sum(docs.mapped('total_discount_amount'))" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                                <td class="text-end"><span t-out="sum(docs.mapped('price_subtotal_incl'))" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </t>
+        </t>
+    </template>
+</odoo>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="zv_discount_engine.OrderReceipt" t-inherit="point_of_sale.OrderReceipt" t-inherit-mode="extension">
+        <xpath expr="//t[@t-if='props.data.total_discount']" position="after">
+            <div t-if="props.data.zv_product_discount_total" class="text-center">
+                Product discount
+                <span t-esc="props.formatCurrency(props.data.zv_product_discount_total)" class="pos-receipt-right-align"/>
+            </div>
+            <div t-if="props.data.zv_manual_discount_total" class="text-center">
+                Manual discount
+                <span t-esc="props.formatCurrency(props.data.zv_manual_discount_total)" class="pos-receipt-right-align"/>
+            </div>
+        </xpath>
+    </t>
+</templates>
