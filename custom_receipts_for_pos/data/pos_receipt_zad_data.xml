@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="pos_receipt_zad" model="pos.receipt">
+        <field name="name">ZAD Receipt</field>
+        <field name="design_receipt"><![CDATA[
+        <div class="pos-receipt p-2">
+            <div style="text-align:center; margin-bottom:6px;">
+                <img t-att-src="props.receipt.zad_logo_url || '/custom_receipts_for_pos/static/src/img/zad_receipt_logo.png?v=2'"
+                     alt="ZAD Logo"
+                     class="pos-receipt-logo"
+                     style="max-height:75px; max-width:210px; width:auto; display:block; margin:0 auto 6px;"/>
+            </div>
+
+            <div class="pos-receipt-contact" style="text-align:center; font-size:13px; line-height:1.35;">
+                <div t-if="props.receipt.company_address">
+                    <t t-esc="props.receipt.company_address"/>
+                </div>
+                <div t-if="env.services.pos.company.phone">
+                    Tel: <t t-esc="env.services.pos.company.phone"/>
+                </div>
+                <div t-if="env.services.pos.company.vat">
+                    <t t-esc="env.services.pos.company.vat_label || 'VAT'"/>: <t t-esc="env.services.pos.company.vat"/>
+                </div>
+                <div t-if="env.services.pos.company.email">
+                    <t t-esc="env.services.pos.company.email"/>
+                </div>
+                <div t-if="env.services.pos.company.website">
+                    <t t-esc="env.services.pos.company.website"/>
+                </div>
+                <div t-if="props.receipt.headerData and props.receipt.headerData.header" style="white-space:pre-line; margin-top:4px;">
+                    <t t-esc="props.receipt.headerData.header"/>
+                </div>
+            </div>
+
+            <div style="border-top:1px dashed #333; margin:8px 0 6px;"/>
+
+            <div style="font-size:13px; line-height:1.4;">
+                <div t-if="props.receipt.till_name">
+                    <strong>Till No:</strong> <t t-esc="props.receipt.till_name"/>
+                </div>
+                <div t-if="props.receipt.name">
+                    <strong>Receipt:</strong> <t t-esc="props.receipt.name"/>
+                </div>
+                <div t-if="props.receipt.date">
+                    <strong>Date:</strong> <t t-esc="props.receipt.date"/>
+                </div>
+                <div t-if="props.receipt.cashier or (props.receipt.headerData and props.receipt.headerData.cashier)">
+                    <strong>Cashier:</strong> <t t-esc="props.receipt.cashier || props.receipt.headerData.cashier"/>
+                </div>
+                <div t-if="props.receipt.salesperson_name">
+                    <strong>Salesperson:</strong> <t t-esc="props.receipt.salesperson_name"/>
+                </div>
+                <div t-if="props.receipt.customer_name">
+                    <strong>Customer:</strong> <t t-esc="props.receipt.customer_name"/>
+                </div>
+                <div t-if="props.receipt.customer_phone">
+                    <strong>Phone:</strong> <t t-esc="props.receipt.customer_phone"/>
+                </div>
+            </div>
+
+            <div style="border-top:1px dashed #333; margin:6px 0 8px;"/>
+
+            <div>
+                <table class="receipt-orderlines" style="font-size:13px; width:100%; border-collapse:collapse;">
+                    <colgroup>
+                        <col style="width:50%;"/>
+                        <col style="width:15%;"/>
+                        <col style="width:35%;"/>
+                    </colgroup>
+                    <thead>
+                        <tr style="border-bottom:1px dashed #333;">
+                            <th style="text-align:left; padding-bottom:4px;">Item</th>
+                            <th style="text-align:right; padding-bottom:4px;">Qty</th>
+                            <th style="text-align:right; padding-bottom:4px;">Amount</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr t-foreach="props.orderlines or []" t-as="orderline" t-key="orderline_index" style="border-bottom:1px dotted #ccc;">
+                            <td style="padding:5px 4px 5px 0; text-align:left; vertical-align:top;">
+                                <div style="font-weight:600;"><t t-esc="orderline.productName"/></div>
+                                <t t-if="orderline.line_has_discount">
+                                    <div style="font-size:11px; color:#444; margin-top:2px;">
+                                        <div>
+                                            Discount: <strong><t t-esc="env.utils.formatCurrency(orderline.line_discount_amount)"/></strong>
+                                        </div>
+                                        <t t-if="orderline.zvProductDiscount or orderline.zvManualDiscount">
+                                            <div t-if="orderline.zvProductDiscount and orderline.zvProductDiscount !== '0'">
+                                                Product: <t t-esc="env.utils.formatCurrency(orderline.line_product_discount_amount)"/> (<em><t t-esc="orderline.zvProductDiscount"/>%</em>)
+                                            </div>
+                                            <div t-if="orderline.zvManualDiscount and orderline.zvManualDiscount !== '0'">
+                                                Manual: <t t-esc="env.utils.formatCurrency(orderline.line_manual_discount_amount)"/> (<em><t t-esc="orderline.zvManualDiscount"/>%</em>)
+                                            </div>
+                                        </t>
+                                        <t t-elif="orderline.discount and orderline.discount !== '0'">
+                                            <div>(<em><t t-esc="orderline.discount"/>% off</em>)</div>
+                                        </t>
+                                    </div>
+                                </t>
+                                <div t-if="orderline.customerNote" style="font-size:11px; color:#555;">
+                                    <t t-esc="orderline.customerNote"/>
+                                </div>
+                            </td>
+                            <td style="padding:5px 2px; text-align:right; vertical-align:top; white-space:nowrap;">
+                                <t t-esc="orderline.qty"/>
+                            </td>
+                            <td style="padding:5px 0 5px 4px; text-align:right; vertical-align:top; white-space:nowrap;">
+                                <t t-if="orderline.line_has_discount">
+                                    <div style="font-size:11px; color:#666;">
+                                        <s t-esc="env.utils.formatCurrency(orderline.line_original_amount)"/>
+                                    </div>
+                                    <div style="font-weight:700;">
+                                        <t t-if="orderline.price === 'free'">Free</t>
+                                        <t t-else="" t-esc="orderline.price"/>
+                                    </div>
+                                </t>
+                                <t t-else="">
+                                    <div style="font-weight:600;">
+                                        <t t-esc="orderline.price"/>
+                                    </div>
+                                </t>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div style="border-top:1px dashed #333; margin:8px 0 6px;"/>
+
+            <div style="font-size:13px; line-height:1.45;">
+                <t t-if="props.receipt.tax_details and props.receipt.tax_details.length">
+                    <div class="d-flex justify-content-between">
+                        <span>Subtotal</span>
+                        <span t-esc="env.utils.formatCurrency(props.receipt.total_without_tax)"/>
+                    </div>
+                    <div t-foreach="props.receipt.tax_details" t-as="tax" t-key="tax_index" class="d-flex justify-content-between">
+                        <span t-esc="tax.tax.name"/>
+                        <span t-esc="env.utils.formatCurrency(tax.amount)"/>
+                    </div>
+                </t>
+
+                <div class="d-flex justify-content-between" style="font-weight:700; font-size:16px; margin-top:2px;">
+                    <span>TOTAL</span>
+                    <span t-esc="env.utils.formatCurrency(props.receipt.amount_total)"/>
+                </div>
+
+                <div t-if="props.receipt.show_rounding" class="d-flex justify-content-between">
+                    <span>Rounding</span>
+                    <span t-esc="env.utils.formatCurrency(props.receipt.order_rounding)"/>
+                </div>
+
+                <div style="border-top:1px dotted #999; margin:5px 0;"/>
+
+                <div t-foreach="props.paymentlines or []" t-as="line" t-key="line_index" class="d-flex justify-content-between">
+                    <span t-esc="line.name"/>
+                    <span t-esc="env.utils.formatCurrency(line.amount)"/>
+                </div>
+
+                <div t-if="props.receipt.show_change" class="d-flex justify-content-between" style="font-weight:600;">
+                    <span>CHANGE</span>
+                    <span t-esc="env.utils.formatCurrency(props.receipt.order_change)"/>
+                </div>
+
+                <t t-if="props.receipt.total_discount">
+                    <div style="border-top:1px dotted #999; margin:5px 0;"/>
+                    <div class="d-flex justify-content-between" style="font-weight:600;">
+                        <span>Discounts</span>
+                        <span t-esc="env.utils.formatCurrency(props.receipt.total_discount)"/>
+                    </div>
+                    <div t-if="props.receipt.zv_product_discount_total" class="d-flex justify-content-between">
+                        <span>Product discount</span>
+                        <span t-esc="env.utils.formatCurrency(props.receipt.zv_product_discount_total)"/>
+                    </div>
+                    <div t-if="props.receipt.zv_manual_discount_total" class="d-flex justify-content-between">
+                        <span>Manual discount</span>
+                        <span t-esc="env.utils.formatCurrency(props.receipt.zv_manual_discount_total)"/>
+                    </div>
+                </t>
+            </div>
+
+            <div class="before-footer"/>
+
+            <div t-if="props.receipt.footer" style="text-align:center; font-size:12px; white-space:pre-line; margin-top:8px;">
+                <t t-esc="props.receipt.footer"/>
+            </div>
+
+            <div style="border-top:1px dashed #333; margin:8px 0 6px;"/>
+
+            <div class="zad-receipt-terms" style="font-size:10.5px; line-height:1.35; text-align:left; color:#222;">
+                <div style="font-weight:700; margin-bottom:3px;">TERMS AND CONDITIONS:</div>
+                <div>No cash refunds.</div>
+                <div>All items must be in original condition with barcode,hangtags and labels intact.</div>
+                <div>Exchange within 15 days from the date of purchase.</div>
+                <div>Original Sales receipt is to be presented for product exchange and complaint registration.</div>
+                <div>Item purchased at full price which go on sale, will be exchanged at the marked down prices.</div>
+            </div>
+
+            <div style="border-top:1px dashed #333; margin:8px 0 6px;"/>
+            <div style="text-align:center; font-size:12px;">
+                <div>Thank you for shopping with ZAD!</div>
+                <div style="margin-top:5px; display:flex; align-items:center; justify-content:center; gap:5px; font-size:11px; color:#555;">
+                    <img t-att-src="props.receipt.prismify_logo_url || '/custom_receipts_for_pos/static/src/img/prismify_logo.png'"
+                         alt="PrismifyCore"
+                         class="prismify-footer-logo"
+                         style="height:18px; width:auto; vertical-align:middle;"/>
+                    <span>Powered by PrismifyCore-POS</span>
+                </div>
+            </div>
+        </div>
+        ]]></field>
+    </record>
+</odoo>

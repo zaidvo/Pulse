@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="zv_report_invoice_document" inherit_id="account.report_invoice_document">
+        <xpath expr="//td[@name='td_discount']" position="inside">
+            <div class="small text-muted" t-if="line.zv_product_discount or line.zv_manual_discount">
+                Product <span t-out="'%g' % line.zv_product_discount"/>% +
+                Manual <span t-out="'%g' % line.zv_manual_discount"/>%
+            </div>
+        </xpath>
+    </template>
+</odoo>

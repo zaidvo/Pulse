@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="group_pos_discount_report" model="res.groups">
+        <field name="name">POS Discount Report</field>
+        <field name="category_id" ref="base.module_category_usability"/>
+        <field name="users" eval="[(4, ref('base.user_admin'))]"/>
+        <field name="comment">Users enrolled in this group can access the POS Discount Report menu and view Product vs Manual discount breakdowns.</field>
+    </record>
+
+    <!-- Allow enrolled users to see the Point of Sale root menu so Reporting > POS Discount Report is reachable -->
+    <record id="point_of_sale.menu_point_root" model="ir.ui.menu">
+        <field name="groups_id" eval="[(4, ref('zv_discount_engine.group_pos_discount_report'))]"/>
+    </record>
+
+    <record id="rule_zv_pos_discount_report_company" model="ir.rule">
+        <field name="name">POS Discount Report multi-company</field>
+        <field name="model_id" ref="model_zv_pos_discount_report"/>
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+    </record>
+</odoo>

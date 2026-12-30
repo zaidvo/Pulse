@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="zv_discount_engine.Orderline" t-inherit="point_of_sale.Orderline" t-inherit-mode="extension">
+        <xpath expr="//li[contains(@t-if, 'line.discount')]" position="after">
+            <li t-if="line.price !== 0 and (line.zvProductDiscount or line.zvManualDiscount) and !props.basic_receipt" class="zv-discount">
+                <div><t t-esc="line.price_without_discount"/> before discount</div>
+                <div t-if="line.zvProductDiscount !== '0'">Product discount: <em><t t-esc="line.zvProductDiscount"/>%</em></div>
+                <div t-if="line.zvManualDiscount !== '0'">Manual discount: <em><t t-esc="line.zvManualDiscount"/>%</em></div>
+            </li>
+        </xpath>
+        <xpath expr="//li[contains(@t-if, 'line.discount')]" position="attributes">
+            <attribute name="t-if">line.price !== 0 and line.discount and line.discount !== '0' and !props.basic_receipt and !line.zvProductDiscount and !line.zvManualDiscount</attribute>
+        </xpath>
+    </t>
+</templates>
