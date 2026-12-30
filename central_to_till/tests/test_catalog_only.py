@@ -30,6 +30,7 @@ class TestCatalogOnly(TransactionCase):
                         POS_SYNC_URL='https://central.invalid'), \
                 patch('odoo.addons.central_to_till.models.sync_change.open',
                       mock_open(read_data='test'), create=True), \
+                patch.object(type(self.changes), '_pull_salespeople', lambda self: 0, create=True), \
                 patch('requests.get') as get:
             get.return_value.status_code = status
             get.return_value.json.side_effect = responses

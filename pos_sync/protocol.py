@@ -80,6 +80,15 @@ def validate_stock_times(times, line_count):
                 shift_time(date)
 
 
+def validate_salesperson(person):
+    """Optional salesperson of a sale. Employee IDs are database-local."""
+    if (not isinstance(person, dict) or set(person) != {'sync_uuid', 'name'}
+            or not isinstance(person['sync_uuid'], str)
+            or str(UUID(person['sync_uuid'])) != person['sync_uuid']
+            or not isinstance(person['name'], str) or len(person['name']) > 256):
+        raise ValueError('Invalid salesperson')
+
+
 def validate(obj):
     expected = {'v','event','order','shift','sold_utc','currency','lines','payments','total','rounding'}
     if isinstance(obj, dict) and obj.get('v') == 6:
@@ -95,6 +104,9 @@ def validate(obj):
     # sale: central keeps any text it gets, cut to the screen's limits.
     if isinstance(obj, dict):
         expected.update(k for k in CONTACT_FIELDS if k in obj)
+        if 'salesperson' in obj:
+            expected.add('salesperson')
+            validate_salesperson(obj['salesperson'])
     if not isinstance(obj, dict) or set(obj) != expected:
         raise ValueError('Unexpected shape')
     if type(obj['v']) is not int or obj['v'] not in (1, 2, 3, 4, 5, 6) or not isinstance(obj['currency'], str) or not re.fullmatch('[A-Z]{3}', obj['currency']):
