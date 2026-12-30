@@ -56,7 +56,7 @@ patch(PosOrder.prototype, {
         return {
             ...result,
             orderlines: enrichedLines,
-            zad_logo_url: "/custom_receipts_for_pos/static/src/img/zad_receipt_logo.png",
+            zad_logo_url: "/custom_receipts_for_pos/static/src/img/zad_receipt_logo.png?v=2",
             prismify_logo_url: "/custom_receipts_for_pos/static/src/img/prismify_logo.png",
             company_address: addressParts.join(", "),
             till_name: this.config?.name || "",

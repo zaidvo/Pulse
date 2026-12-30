@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="group_pos_hierarchy_sales_report" model="res.groups">
+        <field name="name">POS Hierarchy Sales Report</field>
+        <field name="category_id" ref="base.module_category_usability"/>
+        <field name="users" eval="[(4, ref('base.user_admin'))]"/>
+        <field name="comment">Users enrolled in this group can access the POS Sales by Product Hierarchy report (Division, Department, Category, Subcategory, Product).</field>
+    </record>
+
+    <record id="point_of_sale.menu_point_root" model="ir.ui.menu">
+        <field name="groups_id" eval="[(4, ref('pos_hierarchy_sales_report.group_pos_hierarchy_sales_report'))]"/>
+    </record>
+
+    <record id="rule_pos_hierarchy_sales_report_company" model="ir.rule">
+        <field name="name">POS Hierarchy Sales Report multi-company</field>
+        <field name="model_id" ref="model_pos_hierarchy_sales_report"/>
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+    </record>
+</odoo>

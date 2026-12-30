@@ -1,0 +1,328 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Pivot View: Full 5-level Hierarchy Breakdown (Division -> Department -> Category -> Subcategory -> Product) -->
+    <record id="pos_hierarchy_sales_report_pivot" model="ir.ui.view">
+        <field name="name">pos.hierarchy.sales.report.pivot</field>
+        <field name="model">pos.hierarchy.sales.report</field>
+        <field name="arch" type="xml">
+            <pivot string="POS Sales by Product Hierarchy" sample="1">
+                <field name="division_id" type="row"/>
+                <field name="department_id" type="row"/>
+                <field name="custom_category_id" type="row"/>
+                <field name="subcategory_id" type="row"/>
+                <field name="product_id" type="row"/>
+                <field name="qty" type="measure"/>
+                <field name="gross_amount" type="measure"/>
+                <field name="discount_amount" type="measure"/>
+                <field name="price_subtotal_incl" type="measure"/>
+                <field name="margin" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <!-- List View -->
+    <record id="pos_hierarchy_sales_report_list" model="ir.ui.view">
+        <field name="name">pos.hierarchy.sales.report.list</field>
+        <field name="model">pos.hierarchy.sales.report</field>
+        <field name="arch" type="xml">
+            <list string="POS Sales by Product Hierarchy" create="0" edit="0" delete="0">
+                <field name="currency_id" column_invisible="1"/>
+                <field name="date"/>
+                <field name="order_id"/>
+                <field name="config_id"/>
+                <field name="user_id" optional="hide"/>
+                <field name="partner_id" optional="hide"/>
+                <field name="division_id"/>
+                <field name="department_id"/>
+                <field name="custom_category_id"/>
+                <field name="subcategory_id"/>
+                <field name="product_id"/>
+                <field name="line_type" widget="badge" decoration-success="line_type == 'sale'" decoration-danger="line_type == 'refund'"/>
+                <field name="qty" sum="Total Qty"/>
+                <field name="gross_amount" sum="Total Gross"/>
+                <field name="discount_amount" sum="Total Discount"/>
+                <field name="price_subtotal" sum="Total Net" optional="hide"/>
+                <field name="price_subtotal_incl" sum="Total Sales"/>
+                <field name="total_cost" sum="Total Cost" optional="hide"/>
+                <field name="margin" sum="Total Margin" optional="show"/>
+                <field name="state" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <!-- Graph View -->
+    <record id="pos_hierarchy_sales_report_graph" model="ir.ui.view">
+        <field name="name">pos.hierarchy.sales.report.graph</field>
+        <field name="model">pos.hierarchy.sales.report</field>
+        <field name="arch" type="xml">
+            <graph string="POS Sales by Product Hierarchy" type="bar" sample="1">
+                <field name="division_id"/>
+                <field name="price_subtotal_incl" type="measure"/>
+            </graph>
+        </field>
+    </record>
+
+    <!-- Search View -->
+    <record id="pos_hierarchy_sales_report_search" model="ir.ui.view">
+        <field name="name">pos.hierarchy.sales.report.search</field>
+        <field name="model">pos.hierarchy.sales.report</field>
+        <field name="arch" type="xml">
+            <search string="Search POS Sales by Hierarchy">
+                <field name="division_id"/>
+                <field name="department_id"/>
+                <field name="custom_category_id"/>
+                <field name="subcategory_id"/>
+                <field name="product_id"/>
+                <field name="order_id"/>
+                <field name="config_id"/>
+                <field name="session_id"/>
+                <field name="user_id"/>
+                <field name="partner_id"/>
+                <filter string="Sales Only" name="sales_only" domain="[('line_type', '=', 'sale')]"/>
+                <filter string="Refunds Only" name="refunds_only" domain="[('line_type', '=', 'refund')]"/>
+                <filter string="Discounted Only" name="discounted_only" domain="[('discount_amount', '!=', 0)]"/>
+                <filter string="No Division Assigned" name="no_division" domain="[('division_id', '=', False)]"/>
+                <separator/>
+                <filter string="Order Date" name="filter_date" date="date"/>
+                <group expand="0" string="Group By">
+                    <filter string="Division" name="group_division" context="{'group_by': 'division_id'}"/>
+                    <filter string="Department" name="group_department" context="{'group_by': 'department_id'}"/>
+                    <filter string="Hierarchy Category" name="group_custom_category" context="{'group_by': 'custom_category_id'}"/>
+                    <filter string="Subcategory" name="group_subcategory" context="{'group_by': 'subcategory_id'}"/>
+                    <filter string="Product" name="group_product" context="{'group_by': 'product_id'}"/>
+                    <separator/>
+                    <filter string="Point of Sale" name="group_config" context="{'group_by': 'config_id'}"/>
+                    <filter string="Session" name="group_session" context="{'group_by': 'session_id'}"/>
+                    <filter string="Cashier" name="group_user" context="{'group_by': 'user_id'}"/>
+                    <filter string="Type" name="group_type" context="{'group_by': 'line_type'}"/>
+                    <filter string="Order Date" name="group_date" context="{'group_by': 'date:day'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <!-- Action: Interactive Hierarchy Sales Report (pre-grouped with full breakdown) -->
+    <record id="action_pos_hierarchy_sales_report" model="ir.actions.act_window">
+        <field name="name">POS Sales by Hierarchy</field>
+        <field name="res_model">pos.hierarchy.sales.report</field>
+        <field name="view_mode">pivot,list,graph</field>
+        <field name="search_view_id" ref="pos_hierarchy_sales_report_search"/>
+        <field name="context">{'group_by': ['division_id', 'department_id', 'custom_category_id', 'subcategory_id', 'product_id'], 'pivot_row_groupby': ['division_id', 'department_id', 'custom_category_id', 'subcategory_id', 'product_id']}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                No POS sales found for this hierarchy filter.
+            </p>
+            <p>
+                Analyze POS sales across Division, Department, Category, Subcategory, and Product.
+            </p>
+        </field>
+    </record>
+
+    <!-- Filter & PDF Wizard View -->
+    <record id="pos_hierarchy_sales_wizard_form" model="ir.ui.view">
+        <field name="name">pos.hierarchy.sales.wizard.form</field>
+        <field name="model">pos.hierarchy.sales.wizard</field>
+        <field name="arch" type="xml">
+            <form string="POS Sales by Product Hierarchy">
+                <group>
+                    <group string="Date &amp; Register">
+                        <field name="date_from"/>
+                        <field name="date_to"/>
+                        <field name="config_ids" widget="many2many_tags"/>
+                        <field name="line_type"/>
+                    </group>
+                    <group string="Product Hierarchy Filter">
+                        <field name="division_id"/>
+                        <field name="department_id"/>
+                        <field name="custom_category_id"/>
+                        <field name="subcategory_id"/>
+                        <field name="group_by_level"/>
+                        <field name="include_breakdown"/>
+                        <field name="include_order_details"/>
+                    </group>
+                </group>
+                <footer>
+                    <button name="action_view_report" string="View Report" type="object" class="btn-primary"/>
+                    <button name="action_print_pdf" string="Print PDF" type="object" class="btn-secondary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_pos_hierarchy_sales_wizard" model="ir.actions.act_window">
+        <field name="name">Hierarchy Sales Report (Filter / PDF)</field>
+        <field name="res_model">pos.hierarchy.sales.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <!-- Menus under Point of Sale -> Reporting -->
+    <menuitem
+        id="menu_pos_hierarchy_sales_report"
+        name="Sales by Product Hierarchy"
+        parent="point_of_sale.menu_point_rep"
+        action="action_pos_hierarchy_sales_report"
+        groups="pos_hierarchy_sales_report.group_pos_hierarchy_sales_report"
+        sequence="7"/>
+
+    <menuitem
+        id="menu_pos_hierarchy_sales_wizard"
+        name="Hierarchy Sales PDF / Filter"
+        parent="point_of_sale.menu_point_rep"
+        action="action_pos_hierarchy_sales_wizard"
+        groups="pos_hierarchy_sales_report.group_pos_hierarchy_sales_report"
+        sequence="8"/>
+
+    <!-- Extend standard POS Orders Analysis search view with hierarchy fields -->
+    <record id="view_report_pos_order_search_hierarchy" model="ir.ui.view">
+        <field name="name">report.pos.order.search.hierarchy</field>
+        <field name="model">report.pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_report_pos_order_search"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='product_categ_id']" position="after">
+                <field name="division_id"/>
+                <field name="department_id"/>
+                <field name="custom_category_id"/>
+                <field name="subcategory_id"/>
+            </xpath>
+            <xpath expr="//filter[@name='product_category']" position="after">
+                <filter string="Division" name="group_division" context="{'group_by': 'division_id'}"/>
+                <filter string="Department" name="group_department" context="{'group_by': 'department_id'}"/>
+                <filter string="Hierarchy Category" name="group_custom_category" context="{'group_by': 'custom_category_id'}"/>
+                <filter string="Subcategory" name="group_subcategory" context="{'group_by': 'subcategory_id'}"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Shared Breakdown Table Template for PDFs -->
+    <template id="report_pos_hierarchy_breakdown_table">
+        <t t-set="currency" t-value="summary['currency']"/>
+        <div class="small text-muted mb-2">
+            <strong>Breakdown Levels:</strong>
+            <t t-esc="' &gt; '.join(summary['active_levels'])"/>
+        </div>
+        <table class="table table-sm o_main_table" style="width:100%; border-collapse:collapse; font-size:11.5px;">
+            <thead>
+                <tr style="border-bottom:2px solid #222; background:#ececec;">
+                    <th style="padding:6px; text-align:left;">Hierarchy / Item</th>
+                    <th style="padding:6px; text-align:right; white-space:nowrap;">Qty</th>
+                    <th style="padding:6px; text-align:right; white-space:nowrap;">Gross Sales</th>
+                    <th style="padding:6px; text-align:right; white-space:nowrap;">Discount</th>
+                    <th style="padding:6px; text-align:right; white-space:nowrap;">Net Sales</th>
+                    <th style="padding:6px; text-align:right; white-space:nowrap;">Total Sales</th>
+                    <th style="padding:6px; text-align:right; white-space:nowrap;">Margin</th>
+                </tr>
+            </thead>
+            <tbody>
+                <t t-foreach="summary['rows']" t-as="row">
+                    <t t-set="bg_color" t-value="'#f2f4f7' if row['row_kind'] == 'group' and row['depth'] == 0 else ('#f8f9fa' if row['row_kind'] == 'group' else '#ffffff')"/>
+                    <t t-set="row_weight" t-value="'bold' if row['row_kind'] == 'group' else 'normal'"/>
+                    <t t-set="row_color" t-value="'#555' if row['row_kind'] == 'order_line' else '#111'"/>
+                    <t t-set="row_size" t-value="'10px' if row['row_kind'] == 'order_line' else '11.5px'"/>
+                    <tr t-attf-style="background:{{ bg_color }}; font-weight:{{ row_weight }}; color:{{ row_color }}; font-size:{{ row_size }}; border-bottom:1px solid #e0e0e0;">
+                        <td t-attf-style="padding:5px 6px 5px {{ 6 + row['indent_px'] }}px;">
+                            <span style="font-size:9.5px; color:#666; text-transform:uppercase; margin-right:4px;" t-esc="row['level_label'] + ':'"/>
+                            <span t-esc="row['label']"/>
+                        </td>
+                        <td style="padding:5px 6px; text-align:right; white-space:nowrap;"><t t-out="'%g' % row['qty']"/></td>
+                        <td style="padding:5px 6px; text-align:right; white-space:nowrap;"><span t-out="row['gross_amount']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                        <td style="padding:5px 6px; text-align:right; white-space:nowrap;"><span t-out="row['discount_amount']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                        <td style="padding:5px 6px; text-align:right; white-space:nowrap;"><span t-out="row['price_subtotal']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                        <td style="padding:5px 6px; text-align:right; white-space:nowrap;"><span t-out="row['price_subtotal_incl']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                        <td style="padding:5px 6px; text-align:right; white-space:nowrap;"><span t-out="row['margin']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                    </tr>
+                </t>
+                <tr t-if="not summary['rows']">
+                    <td colspan="7" style="padding:12px; text-align:center; color:#666;">No POS sales match the selected filters.</td>
+                </tr>
+            </tbody>
+            <tfoot t-if="summary['rows']">
+                <tr style="font-weight:bold; border-top:2px solid #222; background:#e9ecef;">
+                    <td style="padding:6px;">Grand Total</td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;"><t t-out="'%g' % summary['totals']['qty']"/></td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;"><span t-out="summary['totals']['gross_amount']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;"><span t-out="summary['totals']['discount_amount']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;"><span t-out="summary['totals']['price_subtotal']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;"><span t-out="summary['totals']['price_subtotal_incl']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;"><span t-out="summary['totals']['margin']" t-options="{'widget': 'monetary', 'display_currency': currency}"/></td>
+                </tr>
+            </tfoot>
+        </table>
+    </template>
+
+    <!-- PDF Report from Wizard -->
+    <record id="action_report_pos_hierarchy_sales_pdf" model="ir.actions.report">
+        <field name="name">POS Sales by Product Hierarchy (PDF)</field>
+        <field name="model">pos.hierarchy.sales.wizard</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">pos_hierarchy_sales_report.report_pos_hierarchy_sales_pdf</field>
+        <field name="report_file">pos_hierarchy_sales_report.report_pos_hierarchy_sales_pdf</field>
+        <field name="binding_model_id" eval="False"/>
+        <field name="binding_type">report</field>
+        <field name="groups_id" eval="[(4, ref('pos_hierarchy_sales_report.group_pos_hierarchy_sales_report'))]"/>
+    </record>
+
+    <template id="report_pos_hierarchy_sales_pdf">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="o">
+                <t t-call="web.external_layout">
+                    <t t-set="summary" t-value="o._get_pdf_breakdown()"/>
+                    <div class="page">
+                        <h3>POS Sales Breakdown by <t t-esc="summary['level_label']"/></h3>
+                        <div class="row mt-2 mb-2 small text-muted">
+                            <div class="col-6">
+                                <div t-if="o.date_from or o.date_to">
+                                    <strong>Period:</strong>
+                                    <span t-if="o.date_from" t-field="o.date_from"/>
+                                    <span t-else="">All</span>
+                                    to
+                                    <span t-if="o.date_to" t-field="o.date_to"/>
+                                    <span t-else="">Present</span>
+                                </div>
+                                <div t-if="o.config_ids">
+                                    <strong>Point of Sale:</strong>
+                                    <span t-esc="', '.join(o.config_ids.mapped('name'))"/>
+                                </div>
+                                <div>
+                                    <strong>Type:</strong> <span t-field="o.line_type"/>
+                                </div>
+                            </div>
+                            <div class="col-6">
+                                <div t-if="o.division_id"><strong>Division:</strong> <span t-field="o.division_id"/></div>
+                                <div t-if="o.department_id"><strong>Department:</strong> <span t-field="o.department_id"/></div>
+                                <div t-if="o.custom_category_id"><strong>Category:</strong> <span t-field="o.custom_category_id"/></div>
+                                <div t-if="o.subcategory_id"><strong>Subcategory:</strong> <span t-field="o.subcategory_id"/></div>
+                            </div>
+                        </div>
+                        <t t-call="pos_hierarchy_sales_report.report_pos_hierarchy_breakdown_table"/>
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+
+    <!-- PDF Report bound directly to List view (Print -> Hierarchy Sales Breakdown PDF) -->
+    <record id="action_report_pos_hierarchy_sales_lines_pdf" model="ir.actions.report">
+        <field name="name">Hierarchy Sales Breakdown (PDF)</field>
+        <field name="model">pos.hierarchy.sales.report</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">pos_hierarchy_sales_report.report_pos_hierarchy_sales_lines_pdf</field>
+        <field name="report_file">pos_hierarchy_sales_report.report_pos_hierarchy_sales_lines_pdf</field>
+        <field name="binding_model_id" ref="model_pos_hierarchy_sales_report"/>
+        <field name="binding_type">report</field>
+        <field name="groups_id" eval="[(4, ref('pos_hierarchy_sales_report.group_pos_hierarchy_sales_report'))]"/>
+    </record>
+
+    <template id="report_pos_hierarchy_sales_lines_pdf">
+        <t t-call="web.html_container">
+            <t t-call="web.external_layout">
+                <t t-set="summary" t-value="docs._build_hierarchy_breakdown(start_level='division_id', include_breakdown=True, include_order_details=False)"/>
+                <div class="page">
+                    <h3>POS Sales Hierarchy Breakdown Report</h3>
+                    <t t-call="pos_hierarchy_sales_report.report_pos_hierarchy_breakdown_table"/>
+                </div>
+            </t>
+        </t>
+    </template>
+</odoo>
