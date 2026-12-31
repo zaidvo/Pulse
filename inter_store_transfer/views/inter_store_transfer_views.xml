@@ -1,0 +1,221 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_inter_store_transfer_form" model="ir.ui.view">
+        <field name="name">inter.store.transfer.form</field>
+        <field name="model">inter.store.transfer</field>
+        <field name="arch" type="xml">
+            <form string="Inter-Store Transfer">
+                <header>
+                    <button name="action_dispatch"
+                            string="Dispatch Goods"
+                            type="object"
+                            class="btn-primary"
+                            invisible="state != 'draft' or transfer_mode != 'two_step'"/>
+                    <button name="action_dispatch"
+                            string="Transfer Now"
+                            type="object"
+                            class="btn-primary"
+                            invisible="state != 'draft' or transfer_mode != 'one_step'"/>
+                    <button name="action_receive"
+                            string="Confirm Receipt"
+                            type="object"
+                            class="btn-primary"
+                            invisible="state != 'in_transit'"/>
+                    <button name="action_print_transfer_slip"
+                            string="Print Slip"
+                            type="object"
+                            invisible="state not in ('in_transit', 'done')"/>
+                    <button name="action_cancel"
+                            string="Cancel"
+                            type="object"
+                            invisible="state != 'draft'"/>
+                    <button name="action_cancel"
+                            string="Cancel &amp; Return to Source"
+                            type="object"
+                            confirm="This will return all dispatched goods from Transit back to the source store. Continue?"
+                            invisible="state != 'in_transit'"/>
+                    <button name="action_reset_draft"
+                            string="Reset to Draft"
+                            type="object"
+                            invisible="state != 'cancel' or picking_count &gt; 0"/>
+                    <field name="state" widget="statusbar" statusbar_visible="draft,in_transit,done"/>
+                </header>
+                <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button name="action_view_pickings"
+                                type="object"
+                                class="oe_stat_button"
+                                icon="fa-truck"
+                                groups="stock.group_stock_user"
+                                invisible="picking_count == 0">
+                            <field name="picking_count" widget="statinfo" string="Stock Transfers"/>
+                        </button>
+                    </div>
+                    <widget name="web_ribbon" title="In Transit" bg_color="text-bg-info" invisible="state != 'in_transit'"/>
+                    <widget name="web_ribbon" title="Received" bg_color="text-bg-success" invisible="state != 'done' or has_shortage"/>
+                    <widget name="web_ribbon" title="Received (Shortage)" bg_color="text-bg-warning" invisible="state != 'done' or not has_shortage"/>
+                    <widget name="web_ribbon" title="Cancelled" bg_color="text-bg-danger" invisible="state != 'cancel'"/>
+
+                    <div class="oe_title">
+                        <h1>
+                            <field name="name" readonly="1"/>
+                        </h1>
+                    </div>
+
+                    <group>
+                        <group string="Stores">
+                            <field name="source_warehouse_id" readonly="state != 'draft'"/>
+                            <field name="dest_warehouse_id" readonly="state != 'draft'"/>
+                            <field name="transfer_mode" widget="radio" options="{'horizontal': true}" readonly="state != 'draft'"/>
+                            <field name="source_location_id" groups="stock.group_stock_multi_locations" readonly="state != 'draft'"/>
+                            <field name="dest_location_id" groups="stock.group_stock_multi_locations" readonly="state != 'draft'"/>
+                            <field name="transit_location_id" groups="stock.group_stock_multi_locations" invisible="not transit_location_id"/>
+                        </group>
+                        <group string="Tracking">
+                            <field name="date" readonly="state != 'draft'"/>
+                            <field name="requested_by_id" readonly="state != 'draft'"/>
+                            <field name="dispatched_by_id" invisible="not dispatched_by_id"/>
+                            <field name="dispatched_date" invisible="not dispatched_date"/>
+                            <field name="received_by_id" invisible="not received_by_id"/>
+                            <field name="received_date" invisible="not received_date"/>
+                            <field name="company_id" groups="base.group_multi_company" readonly="state != 'draft'"/>
+                            <field name="has_shortage" invisible="1"/>
+                        </group>
+                    </group>
+
+                    <div class="alert alert-info py-2 mb-2" role="status" invisible="state != 'in_transit'">
+                        Verify the physical items received at <strong><field name="dest_warehouse_id" readonly="1" class="oe_inline"/></strong>, adjust <strong>Received</strong> quantities if there is any shortage, then click <strong>Confirm Receipt</strong>.
+                    </div>
+
+                    <group invisible="state != 'draft'" col="2">
+                        <field name="barcode_scan" placeholder="Scan product barcode or enter SKU and press Enter..."/>
+                    </group>
+
+                    <notebook>
+                        <page string="Products" name="products">
+                            <field name="line_ids" readonly="state in ('done', 'cancel')">
+                                <list editable="bottom">
+                                    <field name="state" column_invisible="1"/>
+                                    <field name="product_id" readonly="parent.state != 'draft'"/>
+                                    <field name="available_qty" readonly="1" optional="show" column_invisible="parent.state != 'draft'"/>
+                                    <field name="qty_requested" readonly="parent.state != 'draft'" sum="Total"/>
+                                    <field name="qty_dispatched" readonly="1" column_invisible="parent.state == 'draft'" sum="Total Dispatched"/>
+                                    <field name="qty_received" readonly="parent.state != 'in_transit'" column_invisible="parent.state == 'draft'" sum="Total Received"/>
+                                    <field name="qty_shortage" readonly="1" column_invisible="parent.state == 'draft'" decoration-danger="qty_shortage &gt; 0"/>
+                                    <field name="product_uom_id" groups="uom.group_uom" readonly="parent.state != 'draft'"/>
+                                    <field name="note" optional="show"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Notes" name="notes">
+                            <field name="note" placeholder="Courier details, driver name, gate pass number, or remarks..."/>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_inter_store_transfer_list" model="ir.ui.view">
+        <field name="name">inter.store.transfer.list</field>
+        <field name="model">inter.store.transfer</field>
+        <field name="arch" type="xml">
+            <list string="Inter-Store Transfers"
+                  decoration-info="state == 'in_transit'"
+                  decoration-muted="state == 'cancel'">
+                <field name="name"/>
+                <field name="date"/>
+                <field name="source_warehouse_id"/>
+                <field name="dest_warehouse_id"/>
+                <field name="transfer_mode" optional="hide"/>
+                <field name="total_qty_requested" sum="Total Qty"/>
+                <field name="total_qty_received" optional="show"/>
+                <field name="requested_by_id" widget="many2one_avatar_user" optional="show"/>
+                <field name="has_shortage" column_invisible="1"/>
+                <field name="state" widget="badge"
+                       decoration-info="state == 'in_transit'"
+                       decoration-success="state == 'done' and not has_shortage"
+                       decoration-warning="state == 'done' and has_shortage"
+                       decoration-danger="state == 'cancel'"/>
+                <field name="company_id" groups="base.group_multi_company" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_inter_store_transfer_search" model="ir.ui.view">
+        <field name="name">inter.store.transfer.search</field>
+        <field name="model">inter.store.transfer</field>
+        <field name="arch" type="xml">
+            <search string="Search Inter-Store Transfers">
+                <field name="name"/>
+                <field name="source_warehouse_id"/>
+                <field name="dest_warehouse_id"/>
+                <field name="line_ids" string="Product" filter_domain="[('line_ids.product_id', 'ilike', self)]"/>
+                <filter name="draft" string="Draft" domain="[('state', '=', 'draft')]"/>
+                <filter name="in_transit" string="In Transit" domain="[('state', '=', 'in_transit')]"/>
+                <filter name="done" string="Received" domain="[('state', '=', 'done')]"/>
+                <filter name="shortage" string="With Shortages" domain="[('has_shortage', '=', True)]"/>
+                <separator/>
+                <group expand="0" string="Group By">
+                    <filter name="group_source" string="From Store" context="{'group_by': 'source_warehouse_id'}"/>
+                    <filter name="group_dest" string="To Store" context="{'group_by': 'dest_warehouse_id'}"/>
+                    <filter name="group_state" string="Status" context="{'group_by': 'state'}"/>
+                    <filter name="group_date" string="Date" context="{'group_by': 'date:month'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="view_picking_form_inter_store_transfer" model="ir.ui.view">
+        <field name="name">stock.picking.form.inter.store.transfer</field>
+        <field name="model">stock.picking</field>
+        <field name="inherit_id" ref="stock.view_picking_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='origin']" position="after">
+                <field name="inter_store_transfer_id" invisible="not inter_store_transfer_id"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="action_inter_store_transfer" model="ir.actions.act_window">
+        <field name="name">Inter-Store Transfers</field>
+        <field name="res_model">inter.store.transfer</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Create your first Inter-Store Transfer
+            </p>
+            <p>
+                Move goods between stores with a simple Dispatch → Receive form backed automatically by Odoo stock transfers.
+            </p>
+        </field>
+    </record>
+
+    <record id="action_inter_store_transfer_in_transit" model="ir.actions.act_window">
+        <field name="name">In Transit Transfers</field>
+        <field name="res_model">inter.store.transfer</field>
+        <field name="view_mode">list,form</field>
+        <field name="domain">[('state', '=', 'in_transit')]</field>
+    </record>
+
+    <menuitem id="menu_inter_store_transfer_root"
+              name="Inter-Store Transfers"
+              web_icon="inter_store_transfer,static/description/icon.png"
+              sequence="45"
+              groups="inter_store_transfer.group_inter_store_transfer"/>
+
+    <menuitem id="menu_inter_store_transfer"
+              name="Transfers"
+              parent="menu_inter_store_transfer_root"
+              action="action_inter_store_transfer"
+              sequence="10"
+              groups="-stock.group_stock_user,inter_store_transfer.group_inter_store_transfer"/>
+
+    <menuitem id="menu_inter_store_transfer_in_transit"
+              name="In Transit"
+              parent="menu_inter_store_transfer_root"
+              action="action_inter_store_transfer_in_transit"
+              sequence="20"
+              groups="inter_store_transfer.group_inter_store_transfer"/>
+</odoo>

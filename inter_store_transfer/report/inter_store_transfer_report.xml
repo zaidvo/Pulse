@@ -1,0 +1,601 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="paperformat_inter_store_transfer" model="report.paperformat">
+        <field name="name">Inter-Store Transfer Slip (A4)</field>
+        <field name="default" eval="False"/>
+        <field name="format">A4</field>
+        <field name="orientation">Portrait</field>
+        <field name="margin_top">12</field>
+        <field name="margin_bottom">14</field>
+        <field name="margin_left">12</field>
+        <field name="margin_right">12</field>
+        <field name="header_line" eval="False"/>
+        <field name="header_spacing">8</field>
+        <field name="dpi">96</field>
+    </record>
+
+    <record id="action_report_inter_store_transfer" model="ir.actions.report">
+        <field name="name">Inter-Store Transfer Slip</field>
+        <field name="model">inter.store.transfer</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">inter_store_transfer.report_inter_store_transfer_document</field>
+        <field name="report_file">inter_store_transfer.report_inter_store_transfer_document</field>
+        <field name="print_report_name">'Transfer Slip - %s' % (object.name)</field>
+        <field name="paperformat_id" ref="inter_store_transfer.paperformat_inter_store_transfer"/>
+        <field name="binding_model_id" ref="model_inter_store_transfer"/>
+        <field name="binding_type">report</field>
+    </record>
+
+    <template id="report_inter_store_transfer_styles">
+        <style type="text/css">
+            .ist_page {
+                font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+                font-size: 9.5pt;
+                color: #1e293b;
+                line-height: 1.4;
+            }
+            .ist_company_tbl {
+                width: 100%;
+                border-collapse: collapse;
+                margin-bottom: 10pt;
+                padding-bottom: 8pt;
+                border-bottom: 0.75pt solid #e2e8f0;
+            }
+            .ist_company_tbl td {
+                vertical-align: middle;
+                padding-bottom: 7pt;
+            }
+            .ist_company_name {
+                font-size: 13pt;
+                font-weight: 700;
+                color: #0f172a;
+                letter-spacing: 0.3pt;
+            }
+            .ist_company_info {
+                font-size: 8pt;
+                color: #64748b;
+                text-align: right;
+                line-height: 1.45;
+            }
+            .ist_header_tbl {
+                width: 100%;
+                border-collapse: collapse;
+                border-bottom: 2pt solid #0f766e;
+                padding-bottom: 10pt;
+                margin-bottom: 14pt;
+            }
+            .ist_header_tbl td {
+                vertical-align: top;
+                padding-bottom: 10pt;
+            }
+            .ist_eyebrow {
+                font-size: 8pt;
+                font-weight: 700;
+                letter-spacing: 1.4pt;
+                text-transform: uppercase;
+                color: #0f766e;
+                margin-bottom: 3pt;
+            }
+            .ist_title {
+                font-size: 20pt;
+                font-weight: 700;
+                color: #0f172a;
+                margin: 0 0 6pt 0;
+                letter-spacing: -0.3pt;
+            }
+            .ist_badge {
+                display: inline-block;
+                padding: 2.5pt 9pt;
+                border-radius: 10pt;
+                font-size: 7.5pt;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.7pt;
+            }
+            .ist_badge_draft { background: #e2e8f0; color: #334155; }
+            .ist_badge_in_transit { background: #dbeafe; color: #1d4ed8; }
+            .ist_badge_done { background: #dcfce7; color: #15803d; }
+            .ist_badge_shortage { background: #fef3c7; color: #b45309; }
+            .ist_badge_cancel { background: #fee2e2; color: #b91c1c; }
+
+            .ist_mode_tag {
+                display: inline-block;
+                margin-left: 6pt;
+                font-size: 8.5pt;
+                color: #64748b;
+            }
+            .ist_barcode_box {
+                text-align: right;
+            }
+            .ist_barcode_code {
+                font-family: "Courier New", Courier, monospace;
+                font-size: 8pt;
+                color: #475569;
+                margin-top: 2pt;
+                letter-spacing: 0.8pt;
+            }
+
+            /* From -> To Route Cards */
+            .ist_route_tbl {
+                width: 100%;
+                border-collapse: separate;
+                border-spacing: 0;
+                margin-bottom: 12pt;
+            }
+            .ist_route_card {
+                width: 46%;
+                background: #f8fafc;
+                border: 0.75pt solid #cbd5e1;
+                border-radius: 4pt;
+                padding: 9pt 11pt;
+                vertical-align: top;
+            }
+            .ist_route_arrow {
+                width: 8%;
+                text-align: center;
+                vertical-align: middle;
+                font-size: 18pt;
+                font-weight: 700;
+                color: #0f766e;
+            }
+            .ist_card_label {
+                font-size: 7pt;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 1pt;
+                color: #0f766e;
+                margin-bottom: 3pt;
+            }
+            .ist_store_name {
+                font-size: 12pt;
+                font-weight: 700;
+                color: #0f172a;
+                margin-bottom: 2pt;
+            }
+            .ist_store_meta {
+                font-size: 8.5pt;
+                color: #475569;
+                margin-top: 2pt;
+            }
+            .ist_picking_ref {
+                display: inline-block;
+                margin-top: 5pt;
+                padding: 1.5pt 6pt;
+                background: #ffffff;
+                border: 0.5pt solid #cbd5e1;
+                border-radius: 3pt;
+                font-size: 7.5pt;
+                font-family: "Courier New", Courier, monospace;
+                color: #334155;
+            }
+
+            /* Tracking Strip */
+            .ist_meta_tbl {
+                width: 100%;
+                border-collapse: collapse;
+                margin-bottom: 14pt;
+                border: 0.75pt solid #e2e8f0;
+                background: #ffffff;
+            }
+            .ist_meta_tbl td {
+                width: 25%;
+                padding: 6pt 9pt;
+                border-right: 0.75pt solid #e2e8f0;
+                vertical-align: top;
+            }
+            .ist_meta_tbl td:last-child {
+                border-right: none;
+            }
+            .ist_meta_lbl {
+                font-size: 7pt;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.6pt;
+                color: #64748b;
+                margin-bottom: 2pt;
+            }
+            .ist_meta_val {
+                font-size: 9pt;
+                font-weight: 600;
+                color: #0f172a;
+            }
+            .ist_meta_sub {
+                font-size: 7.5pt;
+                color: #64748b;
+                margin-top: 1pt;
+            }
+
+            /* Items Table */
+            .ist_items_tbl {
+                width: 100%;
+                border-collapse: collapse;
+                margin-bottom: 12pt;
+            }
+            .ist_items_tbl thead th {
+                background: #0f3d3e;
+                color: #ffffff;
+                font-size: 7.5pt;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.5pt;
+                padding: 7pt 7pt;
+                border: 0.5pt solid #0f3d3e;
+                text-align: left;
+            }
+            .ist_items_tbl thead th.num,
+            .ist_items_tbl tbody td.num,
+            .ist_items_tbl tfoot td.num {
+                text-align: right;
+            }
+            .ist_items_tbl thead th.ctr,
+            .ist_items_tbl tbody td.ctr {
+                text-align: center;
+            }
+            .ist_items_tbl tbody td {
+                padding: 6.5pt 7pt;
+                border-bottom: 0.5pt solid #cbd5e1;
+                border-left: 0.5pt solid #e2e8f0;
+                border-right: 0.5pt solid #e2e8f0;
+                vertical-align: top;
+                font-size: 9pt;
+            }
+            .ist_items_tbl tbody tr.alt td {
+                background: #f8fafc;
+            }
+            .ist_sku {
+                font-family: "Courier New", Courier, monospace;
+                font-size: 8.2pt;
+                color: #334155;
+            }
+            .ist_prod_name {
+                font-weight: 600;
+                color: #0f172a;
+            }
+            .ist_line_note {
+                font-size: 7.8pt;
+                color: #64748b;
+                margin-top: 2pt;
+            }
+            .ist_qty_num {
+                font-family: "Courier New", Courier, monospace;
+                font-size: 9.2pt;
+                font-weight: 600;
+            }
+            .ist_shortage_val {
+                color: #b91c1c;
+                font-weight: 700;
+            }
+            .ist_items_tbl tfoot td {
+                background: #0f172a;
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 9pt;
+                padding: 7pt 7pt;
+                border: 0.5pt solid #0f172a;
+            }
+            .ist_items_tbl tfoot td.num {
+                font-family: "Courier New", Courier, monospace;
+                color: #5eead4;
+            }
+
+            /* Alert and Notes */
+            .ist_shortage_box {
+                background: #fffbeb;
+                border: 0.75pt solid #f59e0b;
+                border-left: 3pt solid #d97706;
+                border-radius: 3pt;
+                padding: 7pt 10pt;
+                margin-bottom: 10pt;
+                font-size: 8.5pt;
+                color: #92400e;
+            }
+            .ist_notes_box {
+                background: #f8fafc;
+                border: 0.75pt solid #cbd5e1;
+                border-left: 3pt solid #0f766e;
+                border-radius: 3pt;
+                padding: 7pt 10pt;
+                margin-bottom: 14pt;
+                font-size: 8.8pt;
+                color: #334155;
+            }
+            .ist_notes_lbl {
+                font-size: 7pt;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.8pt;
+                color: #0f766e;
+                margin-bottom: 3pt;
+            }
+
+            /* Signature Block */
+            .ist_sig_wrap {
+                page-break-inside: avoid;
+                margin-top: 26pt;
+            }
+            .ist_sig_tbl {
+                width: 100%;
+                border-collapse: collapse;
+            }
+            .ist_sig_tbl td {
+                width: 25%;
+                padding: 0 8pt;
+                text-align: center;
+                vertical-align: bottom;
+            }
+            .ist_sig_space {
+                height: 30pt;
+            }
+            .ist_sig_line {
+                border-top: 0.75pt solid #475569;
+                padding-top: 4pt;
+                font-size: 8pt;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.5pt;
+                color: #0f172a;
+            }
+            .ist_sig_sub {
+                font-size: 7.5pt;
+                color: #64748b;
+                margin-top: 2pt;
+                min-height: 11pt;
+            }
+        </style>
+    </template>
+
+    <template id="report_inter_store_transfer_document">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="o">
+                <t t-call="web.basic_layout">
+                    <t t-call="inter_store_transfer.report_inter_store_transfer_styles"/>
+                    <div class="page ist_page">
+
+                        <!-- Company Brand Bar -->
+                        <table class="ist_company_tbl">
+                            <tr>
+                                <td style="width: 50%;">
+                                    <t t-if="o.company_id.logo">
+                                        <img t-att-src="image_data_uri(o.company_id.logo)"
+                                             alt="Company Logo"
+                                             style="max-height: 40px; max-width: 160px; vertical-align: middle;"/>
+                                    </t>
+                                    <span t-else="" class="ist_company_name"><t t-out="o.company_id.name"/></span>
+                                </td>
+                                <td style="width: 50%;" class="ist_company_info">
+                                    <div t-if="o.company_id.street or o.company_id.city">
+                                        <t t-out="', '.join(p for p in [o.company_id.street, o.company_id.city, o.company_id.country_id.name] if p)"/>
+                                    </div>
+                                    <div>
+                                        <t t-if="o.company_id.phone">Tel: <t t-out="o.company_id.phone"/></t>
+                                        <t t-if="o.company_id.phone and o.company_id.vat"> · </t>
+                                        <t t-if="o.company_id.vat">NTN / Tax ID: <t t-out="o.company_id.vat"/></t>
+                                    </div>
+                                </td>
+                            </tr>
+                        </table>
+
+                        <!-- Header Banner -->
+                        <table class="ist_header_tbl">
+                            <tr>
+                                <td style="width: 62%;">
+                                    <div class="ist_eyebrow">Inter-Store Transfer Slip / Gate Pass</div>
+                                    <div class="ist_title"><t t-out="o.name"/></div>
+                                    <div>
+                                        <span t-if="o.state == 'draft'" class="ist_badge ist_badge_draft">Draft</span>
+                                        <span t-elif="o.state == 'in_transit'" class="ist_badge ist_badge_in_transit">In Transit</span>
+                                        <span t-elif="o.state == 'done' and o.has_shortage" class="ist_badge ist_badge_shortage">Received (Shortage)</span>
+                                        <span t-elif="o.state == 'done'" class="ist_badge ist_badge_done">Received</span>
+                                        <span t-else="" class="ist_badge ist_badge_cancel">Cancelled</span>
+                                        <span class="ist_mode_tag">
+                                            <t t-if="o.transfer_mode == 'two_step'">Two-Step (Dispatch → In Transit → Receive)</t>
+                                            <t t-else="">Direct Transfer</t>
+                                        </span>
+                                    </div>
+                                </td>
+                                <td style="width: 38%;" class="ist_barcode_box">
+                                    <img t-att-src="o._get_barcode_data_uri()"
+                                         alt="Transfer Barcode" style="height: 44px; max-width: 220px;"/>
+                                    <div class="ist_barcode_code"><t t-out="o.name"/></div>
+                                </td>
+                            </tr>
+                        </table>
+
+                        <!-- From Store -> To Store Cards -->
+                        <table class="ist_route_tbl">
+                            <tr>
+                                <td class="ist_route_card">
+                                    <div class="ist_card_label">From Store (Dispatch)</div>
+                                    <div class="ist_store_name"><t t-out="o.source_warehouse_id.name"/></div>
+                                    <div class="ist_store_meta">
+                                        Location: <strong><t t-out="o.source_location_id.complete_name"/></strong>
+                                    </div>
+                                    <t t-set="src_partner" t-value="o.source_warehouse_id.partner_id"/>
+                                    <div t-if="src_partner and (src_partner.street or src_partner.city)" class="ist_store_meta">
+                                        <t t-out="', '.join(p for p in [src_partner.street, src_partner.city] if p)"/>
+                                        <t t-if="src_partner.phone"> · <t t-out="src_partner.phone"/></t>
+                                    </div>
+                                    <div t-if="o.dispatch_picking_id">
+                                        <span class="ist_picking_ref">Dispatch: <t t-out="o.dispatch_picking_id.name"/></span>
+                                    </div>
+                                </td>
+                                <td class="ist_route_arrow">&#8594;</td>
+                                <td class="ist_route_card">
+                                    <div class="ist_card_label">To Store (Destination)</div>
+                                    <div class="ist_store_name"><t t-out="o.dest_warehouse_id.name"/></div>
+                                    <div class="ist_store_meta">
+                                        Location: <strong><t t-out="o.dest_location_id.complete_name"/></strong>
+                                    </div>
+                                    <t t-set="dst_partner" t-value="o.dest_warehouse_id.partner_id"/>
+                                    <div t-if="dst_partner and (dst_partner.street or dst_partner.city)" class="ist_store_meta">
+                                        <t t-out="', '.join(p for p in [dst_partner.street, dst_partner.city] if p)"/>
+                                        <t t-if="dst_partner.phone"> · <t t-out="dst_partner.phone"/></t>
+                                    </div>
+                                    <div t-if="o.receipt_picking_id">
+                                        <span class="ist_picking_ref">Receipt: <t t-out="o.receipt_picking_id.name"/></span>
+                                    </div>
+                                    <div t-elif="o.return_picking_id">
+                                        <span class="ist_picking_ref">Return: <t t-out="o.return_picking_id.name"/></span>
+                                    </div>
+                                </td>
+                            </tr>
+                        </table>
+
+                        <!-- Tracking Metadata Strip -->
+                        <table class="ist_meta_tbl">
+                            <tr>
+                                <td>
+                                    <div class="ist_meta_lbl">Transfer Date</div>
+                                    <div class="ist_meta_val">
+                                        <span t-field="o.date" t-options="{'widget': 'datetime', 'format': 'dd MMM yyyy, HH:mm'}"/>
+                                    </div>
+                                    <div class="ist_meta_sub">Items: <t t-out="len(o.line_ids)"/> SKU(s)</div>
+                                </td>
+                                <td>
+                                    <div class="ist_meta_lbl">Requested By</div>
+                                    <div class="ist_meta_val"><t t-out="o.requested_by_id.name or '-'"/></div>
+                                    <div class="ist_meta_sub">Company: <t t-out="o.company_id.name"/></div>
+                                </td>
+                                <td>
+                                    <div class="ist_meta_lbl">Dispatched</div>
+                                    <div class="ist_meta_val"><t t-out="o.dispatched_by_id.name or 'Pending'"/></div>
+                                    <div class="ist_meta_sub" t-if="o.dispatched_date">
+                                        <span t-field="o.dispatched_date" t-options="{'widget': 'datetime', 'format': 'dd MMM yyyy, HH:mm'}"/>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div class="ist_meta_lbl">Received</div>
+                                    <div class="ist_meta_val">
+                                        <t t-if="o.received_by_id"><t t-out="o.received_by_id.name"/></t>
+                                        <t t-elif="o.state == 'cancel'">Cancelled</t>
+                                        <t t-else="">Pending</t>
+                                    </div>
+                                    <div class="ist_meta_sub" t-if="o.received_date">
+                                        <span t-field="o.received_date" t-options="{'widget': 'datetime', 'format': 'dd MMM yyyy, HH:mm'}"/>
+                                    </div>
+                                </td>
+                            </tr>
+                        </table>
+
+                        <!-- Products Table -->
+                        <table class="ist_items_tbl">
+                            <thead>
+                                <tr>
+                                    <th class="ctr" style="width: 5%;">#</th>
+                                    <th style="width: 17%;">SKU / Barcode</th>
+                                    <th style="width: 34%;">Product Description</th>
+                                    <th class="num" style="width: 10%;">Req.</th>
+                                    <th class="num" style="width: 11%;">Dispatched</th>
+                                    <th class="num" style="width: 10%;">Received</th>
+                                    <th class="num" style="width: 7%;">Short</th>
+                                    <th class="ctr" style="width: 6%;">Unit</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <t t-set="idx" t-value="0"/>
+                                <t t-set="total_shortage" t-value="0.0"/>
+                                <t t-foreach="o.line_ids" t-as="line">
+                                    <t t-set="idx" t-value="idx + 1"/>
+                                    <t t-set="total_shortage" t-value="total_shortage + (line.qty_shortage if o.state == 'done' else 0.0)"/>
+                                    <tr t-att-class="'alt' if idx % 2 == 0 else ''">
+                                        <td class="ctr"><t t-out="idx"/></td>
+                                        <td class="ist_sku">
+                                            <t t-out="line.product_id.default_code or line.product_id.barcode or '-'"/>
+                                        </td>
+                                        <td>
+                                            <div class="ist_prod_name"><t t-out="line.product_id.with_context(display_default_code=False).display_name"/></div>
+                                            <div t-if="line.note" class="ist_line_note"><t t-out="line.note"/></div>
+                                        </td>
+                                        <td class="num ist_qty_num">
+                                            <t t-out="'%g' % line.qty_requested"/>
+                                        </td>
+                                        <td class="num ist_qty_num">
+                                            <t t-if="o.state != 'draft'"><t t-out="'%g' % line.qty_dispatched"/></t>
+                                            <t t-else="">—</t>
+                                        </td>
+                                        <td class="num ist_qty_num">
+                                            <t t-if="o.state == 'done'"><t t-out="'%g' % line.qty_received"/></t>
+                                            <t t-else="">—</t>
+                                        </td>
+                                        <td class="num ist_qty_num">
+                                            <t t-if="o.state == 'done' and line.qty_shortage &gt; 0">
+                                                <span class="ist_shortage_val">-<t t-out="'%g' % line.qty_shortage"/></span>
+                                            </t>
+                                            <t t-elif="o.state == 'done'">0</t>
+                                            <t t-else="">—</t>
+                                        </td>
+                                        <td class="ctr"><t t-out="line.product_uom_id.name"/></td>
+                                    </tr>
+                                </t>
+                            </tbody>
+                            <tfoot>
+                                <tr>
+                                    <td colspan="3" style="text-align: right; letter-spacing: 0.5pt; text-transform: uppercase; font-size: 8pt;">
+                                        Totals (<t t-out="len(o.line_ids)"/> Line<t t-if="len(o.line_ids) != 1">s</t>)
+                                    </td>
+                                    <td class="num"><t t-out="'%g' % o.total_qty_requested"/></td>
+                                    <td class="num">
+                                        <t t-if="o.state != 'draft'"><t t-out="'%g' % o.total_qty_dispatched"/></t>
+                                        <t t-else="">—</t>
+                                    </td>
+                                    <td class="num">
+                                        <t t-if="o.state == 'done'"><t t-out="'%g' % o.total_qty_received"/></t>
+                                        <t t-else="">—</t>
+                                    </td>
+                                    <td class="num">
+                                        <t t-if="o.state == 'done' and total_shortage &gt; 0">-<t t-out="'%g' % total_shortage"/></t>
+                                        <t t-elif="o.state == 'done'">0</t>
+                                        <t t-else="">—</t>
+                                    </td>
+                                    <td/>
+                                </tr>
+                            </tfoot>
+                        </table>
+
+                        <!-- Shortage Alert -->
+                        <div t-if="o.has_shortage" class="ist_shortage_box">
+                            <strong>Shortage Notice:</strong>
+                            <t t-out="'%g' % total_shortage"/> unit(s) were not received at <t t-out="o.dest_warehouse_id.name"/>
+                            and remain in <strong><t t-out="o.transit_location_id.complete_name or 'Inter-Store Transit'"/></strong> for verification.
+                        </div>
+
+                        <!-- Notes Box -->
+                        <div t-if="o.note" class="ist_notes_box">
+                            <div class="ist_notes_lbl">Notes / Courier / Gate Pass Info</div>
+                            <div><span t-field="o.note"/></div>
+                        </div>
+
+                        <!-- Signature Block -->
+                        <div class="ist_sig_wrap">
+                            <table class="ist_sig_tbl">
+                                <tr>
+                                    <td>
+                                        <div class="ist_sig_space"/>
+                                        <div class="ist_sig_line">Prepared By</div>
+                                        <div class="ist_sig_sub"><t t-out="o.requested_by_id.name or ''"/></div>
+                                    </td>
+                                    <td>
+                                        <div class="ist_sig_space"/>
+                                        <div class="ist_sig_line">Dispatched By</div>
+                                        <div class="ist_sig_sub"><t t-out="o.dispatched_by_id.name or ''"/></div>
+                                    </td>
+                                    <td>
+                                        <div class="ist_sig_space"/>
+                                        <div class="ist_sig_line">Driver / Courier</div>
+                                        <div class="ist_sig_sub">Name &amp; Signature</div>
+                                    </td>
+                                    <td>
+                                        <div class="ist_sig_space"/>
+                                        <div class="ist_sig_line">Received By</div>
+                                        <div class="ist_sig_sub"><t t-out="o.received_by_id.name or ''"/></div>
+                                    </td>
+                                </tr>
+                            </table>
+                        </div>
+
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+</odoo>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="group_inter_store_transfer" model="res.groups">
+        <field name="name">Inter-Store Transfer</field>
+        <field name="category_id" ref="base.module_category_usability"/>
+        <field name="users" eval="[(4, ref('base.user_admin'))]"/>
+        <field name="comment">Users enrolled in this group can see the Inter-Store Transfers app and create, dispatch, and receive transfers between stores.</field>
+    </record>
+
+    <record id="inter_store_transfer_comp_rule" model="ir.rule">
+        <field name="name">Inter-Store Transfer: multi-company</field>
+        <field name="model_id" ref="model_inter_store_transfer"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="inter_store_transfer_line_comp_rule" model="ir.rule">
+        <field name="name">Inter-Store Transfer Line: multi-company</field>
+        <field name="model_id" ref="model_inter_store_transfer_line"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+</odoo>

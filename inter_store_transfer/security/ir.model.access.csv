@@ -1,0 +1,6 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_inter_store_transfer_user,inter.store.transfer.user,model_inter_store_transfer,inter_store_transfer.group_inter_store_transfer,1,1,1,1
+access_inter_store_transfer_line_user,inter.store.transfer.line.user,model_inter_store_transfer_line,inter_store_transfer.group_inter_store_transfer,1,1,1,1
+access_inter_store_transfer_warehouse_read,inter.store.transfer.warehouse.read,stock.model_stock_warehouse,inter_store_transfer.group_inter_store_transfer,1,0,0,0
+access_inter_store_transfer_location_read,inter.store.transfer.location.read,stock.model_stock_location,inter_store_transfer.group_inter_store_transfer,1,0,0,0
+access_inter_store_transfer_picking_read,inter.store.transfer.picking.read,stock.model_stock_picking,inter_store_transfer.group_inter_store_transfer,1,0,0,0
